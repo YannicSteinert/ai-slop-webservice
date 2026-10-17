@@ -89,11 +89,15 @@ final class Migrator
                 continue;
             }
 
-            $item['migration']->up($this->db);
-            $this->db->execute(
-                'INSERT INTO migrations (module, migration, batch) VALUES (?, ?, ?)',
-                [$item['module'], $item['name'], $batch],
-            );
+            // Schema change and bookkeeping commit together, so a failing
+            // migration leaves neither a half-applied change nor a stale record.
+            $this->db->transaction(function (Connection $db) use ($item, $batch): void {
+                $item['migration']->up($db);
+                $db->execute(
+                    'INSERT INTO migrations (module, migration, batch) VALUES (?, ?, ?)',
+                    [$item['module'], $item['name'], $batch],
+                );
+            });
             $this->logger->info('Migrated {module}/{name}', ['module' => $item['module'], 'name' => $item['name']]);
             $ran[] = $item['module'] . '/' . $item['name'];
         }
@@ -130,11 +134,13 @@ final class Migrator
 
         foreach ($rows as $row) {
             $key = $row['module'] . '|' . $row['migration'];
-            $index[$key]?->down($this->db);
-            $this->db->execute(
-                'DELETE FROM migrations WHERE module = ? AND migration = ?',
-                [$row['module'], $row['migration']],
-            );
+            $this->db->transaction(function (Connection $db) use ($index, $key, $row): void {
+                ($index[$key] ?? null)?->down($db);
+                $db->execute(
+                    'DELETE FROM migrations WHERE module = ? AND migration = ?',
+                    [$row['module'], $row['migration']],
+                );
+            });
             $this->logger->info('Rolled back {module}/{migration}', ['module' => $row['module'], 'migration' => $row['migration']]);
             $rolled[] = $row['module'] . '/' . $row['migration'];
         }

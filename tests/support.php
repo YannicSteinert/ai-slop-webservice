@@ -8,8 +8,13 @@ declare(strict_types=1);
  * TestResponse fluent assertions work here unchanged.
  */
 
+use bapersbw\Application;
+use bapersbw\Auth\Session;
+use bapersbw\Database\Connection;
+use bapersbw\Database\Migrator;
 use bapersbw\Testing\TestClient;
 use bapersbw\Testing\TestResponse;
+use Psr\Log\NullLogger;
 
 /** @var list<array{name: string, fn: callable}> */
 $GLOBALS['__tests'] = $GLOBALS['__tests'] ?? [];
@@ -21,8 +26,9 @@ function test(string $name, callable $fn): void
 
 /**
  * The production baseline relaxed just enough to run in-process: a fake LDAP
- * user (devuser / secret), in-memory throttling, no HTTPS-only cookie. Tests
- * never depend on a developer's config.local.php for these.
+ * user (devuser / secret), an in-memory sqlite database (TestClient migrates
+ * it on boot), no HTTPS-only cookie. Tests never depend on a developer's
+ * config.local.php for these.
  *
  * @param array<string, mixed> $overrides deep-merged over the result
  * @return array<string, mixed>
@@ -34,7 +40,6 @@ function test_config(array $overrides = []): array
     $config['debug'] = false;
     $config['database'] = ['driver' => 'sqlite', 'database' => ':memory:'];
     $config['session']['secure'] = false;
-    $config['security']['throttle']['store'] = 'memory';
     $config['cors']['allowed_origins'] = ['http://localhost:5173'];
     $config['auth']['default'] = 'ldap';
     $config['auth']['enabled'] = ['ldap', 'saml'];
@@ -49,6 +54,23 @@ function test_config(array $overrides = []): array
     ];
 
     return array_replace_recursive($config, $overrides);
+}
+
+/**
+ * A booted Application on a migrated in-memory database, for tests that drive
+ * it with raw Requests (e.g. to set clientIp or secure), plus its session.
+ *
+ * @param array<string, mixed> $overrides see test_config()
+ * @return array{0: Application, 1: Session}
+ */
+function test_app(array $overrides = []): array
+{
+    $modules = require dirname(__DIR__) . '/config/modules.php';
+    $session = new Session(native: false);
+    $app = new Application(test_config($overrides), $modules, $session, new NullLogger());
+    (new Migrator($app->container->get(Connection::class)))->migrate(Migrator::discover($modules));
+
+    return [$app, $session];
 }
 
 function client(?array $config = null, ?array $modules = null): TestClient

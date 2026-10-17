@@ -71,23 +71,21 @@ final class Session
         $this->data[$key] = $value;
     }
 
-    public function has(string $key): bool
-    {
-        $this->start();
-
-        return array_key_exists($key, $this->data);
-    }
-
     public function remove(string $key): void
     {
         $this->start();
         unset($this->data[$key]);
     }
 
-    /** Rotate the session id, keeping data (defends against fixation). */
+    /**
+     * Rotate the session id, keeping data (defends against fixation). Starts
+     * the session first: with lazy start, skipping this when the session isn't
+     * open yet would keep a planted id alive across login.
+     */
     public function regenerate(): void
     {
-        if ($this->native && $this->started) {
+        $this->start();
+        if ($this->native) {
             session_regenerate_id(true);
         }
     }
@@ -95,6 +93,7 @@ final class Session
     /** Drop all session data and rotate the id (the old server-side data is deleted). */
     public function invalidate(): void
     {
+        $this->start();
         $this->data = [];
         $this->regenerate();
     }

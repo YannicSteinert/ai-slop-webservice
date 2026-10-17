@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace bapersbw;
 
-use bapersbw\Auth\ArrayRateLimitStore;
 use bapersbw\Auth\AuthManager;
-use bapersbw\Auth\DatabaseRateLimitStore;
 use bapersbw\Auth\Identity;
 use bapersbw\Auth\RateLimiter;
 use bapersbw\Auth\Session;
@@ -75,14 +73,10 @@ final class Application
             (int) ($sessionConfig['absolute_timeout'] ?? 28800),
         );
 
-        // Failed-login / failed-client-auth throttling. 'database' shares the
-        // counters across processes and servers; 'memory' is for tests.
-        $throttle = (array) ($config['security']['throttle'] ?? []);
+        // Failed-login / failed-client-auth throttling (auth_throttle table).
         $limiter = new RateLimiter(
-            ($throttle['store'] ?? 'database') === 'memory'
-                ? new ArrayRateLimitStore()
-                : new DatabaseRateLimitStore($container->get(Connection::class)),
-            (array) ($throttle['limits'] ?? []),
+            $container->get(Connection::class),
+            (array) ($config['security']['throttle']['limits'] ?? []),
         );
 
         // Inward OAuth2: DB-backed, short-lived tokens. The Connection is lazy,
@@ -98,7 +92,7 @@ final class Application
 
         // Bound so autowired webservices receive them (e.g. the OAuth and Login modules).
         $container->instance(TokenStore::class, $tokenStore);
-        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger, $session));
+        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger));
         $container->instance(SessionGuard::class, $sessionGuard);
         $container->instance(RateLimiter::class, $limiter);
 

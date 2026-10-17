@@ -14,6 +14,11 @@ namespace bapersbw\Database;
  *
  * Repositories are autowired (they only need a Connection), so a module's
  * webservice can declare one in its constructor.
+ *
+ * Values are always bound as parameters. Column names can't be, so they are
+ * checked against a strict identifier pattern: passing request data straight
+ * through (`create($request->body)`) can't inject SQL (BSI CON.10.A9) — though
+ * a handler should still pick the fields it accepts.
  */
 abstract class Repository
 {
@@ -54,7 +59,7 @@ abstract class Repository
 
         $clauses = [];
         foreach (array_keys($conditions) as $column) {
-            $clauses[] = "{$column} = ?";
+            $clauses[] = $this->column($column) . ' = ?';
         }
 
         return $this->db->select(
@@ -70,7 +75,7 @@ abstract class Repository
      */
     public function create(array $data): string
     {
-        $columns = array_keys($data);
+        $columns = array_map($this->column(...), array_keys($data));
         $placeholders = array_fill(0, count($columns), '?');
 
         return $this->db->insert(
@@ -87,7 +92,7 @@ abstract class Repository
     {
         $assignments = [];
         foreach (array_keys($data) as $column) {
-            $assignments[] = "{$column} = ?";
+            $assignments[] = $this->column($column) . ' = ?';
         }
 
         return $this->db->execute(
@@ -103,5 +108,15 @@ abstract class Repository
             "DELETE FROM {$this->table()} WHERE {$this->primaryKey} = ?",
             [$id],
         );
+    }
+
+    /** A column name, or an exception if it isn't a plain identifier. */
+    private function column(int|string $name): string
+    {
+        if (!is_string($name) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,127}$/D', $name) !== 1) {
+            throw new \InvalidArgumentException('Invalid column name.');
+        }
+
+        return $name;
     }
 }

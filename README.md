@@ -91,14 +91,15 @@ Routes:
 ```
 GET  /login                      begin login with the default provider
 GET  /login/{provider}           begin login with a named provider
-GET|POST /login/{provider}/callback   complete login (SAML ACS / LDAP form) → session
+POST /login/{provider}/callback  complete login (SAML ACS / LDAP form) → login session
 POST /login/logout               end the login session
 GET  /login/whoami               the bearer token's identity (401 if none)
 ```
 
 - **LDAP** is credential-based. In dev (`fake => true`) it authenticates against
   users in config — no LDAP server or `ext-ldap` needed. In production
-  (`fake => false`) `ExtLdapConnector` binds against a real directory.
+  (`fake => false`) it looks the user up and binds against a real directory
+  (ldaps:// or StartTLS only).
 - **SAML** is redirect-based via `onelogin/php-saml`. `initiate()` redirects to
   the IdP; `/login/saml/callback` is the ACS endpoint. Fill in the `saml.settings`
   (SP/IdP entity ids, ACS URL, IdP cert) to enable it.
@@ -110,14 +111,17 @@ runs the **authorization-code** flow (logs the user in via SAML/LDAP, then
 redirects back with a `code`); `POST /oauth/token` exchanges it — with **PKCE**
 and client auth via `Authorization: Basic` — for a short-lived access token plus
 a rotating **refresh token**. It also supports `client_credentials` (service as
-itself) and `refresh_token`. Tokens/codes are stored hashed; `TokenGuard`
-validates bearer tokens and rejects expired ones (trigger + `oauth:purge` clean
-up). Register clients with `php bin/console oauth:client:create "<name>" <redirect_uri>`.
+itself) and `refresh_token`; `POST /oauth/revoke` ends a token. Tokens/codes
+are stored hashed; `TokenGuard` validates bearer tokens and rejects expired ones
+(trigger + `oauth:purge` clean up). Refresh tokens rotate but never extend a
+login past `refresh_ttl`. Failed client authentications are throttled. Register
+clients with `php bin/console oauth:client:create "<name>" <redirect_uri>`.
 See [docs/authentication.md](docs/authentication.md#inward-oauth2-db-backed).
 
 ## Policies (authorization)
 
-Declarative and off by default:
+Declarative and **deny-by-default**: a route without `#[Authorize]` still needs
+a valid bearer token, unless it is marked `#[AllowAnonymous]`.
 
 1. Implement `bapersbw\Policy\PolicyInterface` (or use the built-in `authenticated`).
 2. Register it on the gate: `$app->gate()->register('users.view', new ViewUsersPolicy());`
@@ -130,22 +134,22 @@ Declarative and off by default:
 #[Authorize('users.view')]               // a custom policy
 ```
 
-The Kernel enforces them via the `Gate` (403 on denial). Routes without
-`#[Authorize]` are unaffected.
+The Kernel enforces them via the `Gate` (401 without a token, 403 on denial;
+the response never names the policy).
 
 ## Logging
 
-Logging is PSR-3 (`Psr\Log\LoggerInterface`), backed by **Monolog** (built in
-[`LoggerFactory`](src/Logging/LoggerFactory.php)), split into three **daily-
-rotated** channels kept for `max_files` days — `application-*.log` (request
-lifecycle), `security-*.log` (logins, auth failures, policy denials, 401/403)
-and `error-*.log` (every error, consolidated). Config (`config/config.php` →
+Logging is PSR-3 (`Psr\Log\LoggerInterface`), backed by the built-in
+[`FileLogger`](src/Logging/FileLogger.php) (no extra dependency), split into
+three **daily** channels kept for `max_files` days — `application-*.log`
+(request lifecycle), `security-*.log` (logins, auth failures, lockouts, policy
+denials, 401/403/429) and `error-*.log` (every error, consolidated). Config (`config/config.php` →
 `logging`):
 
 ```php
 'logging' => [
     'dir'       => dirname(__DIR__) . '/storage/logs',
-    'level'     => 'debug',
+    'level'     => 'info',
     'max_files' => 14,   // days kept per channel
 ],
 ```
@@ -261,15 +265,15 @@ location / { try_files $uri /index.php$is_args$args; }
 | Path | Responsibility |
 |---|---|
 | `src/Application.php` | composition root (wires everything from config) |
-| `src/Kernel.php` | request orchestration (session, auth, routing, policies, dispatch) |
+| `src/Kernel.php` | request orchestration (bearer auth, routing, policies, dispatch, security headers) |
 | `src/Webservice.php` | abstract base class every module extends |
-| `src/Attributes/` | `Route`, `Authorize` |
+| `src/Attributes/` | `Route`, `Authorize`, `AllowAnonymous` |
 | `src/Http/` | `Request`, `Response` |
 | `src/Routing/` | `Router` (module map + attribute loader + matcher), `RouteMatch` |
 | `src/Container/` | autowiring DI container |
 | `src/Database/` | `Connection`, `Repository`, `Migration`, `Migrator` |
-| `src/Auth/` | `Identity`, `Session`, guards, `AuthManager`, LDAP/SAML providers |
-| `src/Logging/` | `LoggerFactory` (PSR-3 / Monolog) |
+| `src/Auth/` | `Identity`, `Session`, guards, `AuthManager`, LDAP/SAML providers, `TokenStore`, `RateLimiter` |
+| `src/Logging/` | `FileLogger`, `LoggerFactory`, `SecurityLogger` (PSR-3) |
 | `src/Policy/` | `PolicyInterface`, `Gate`, `AuthenticatedPolicy` |
 | `src/Modules/` | the modules — each with its webservice, repositories, `Migrations/` |
 | `src/Testing/` | `TestClient`, `TestResponse` |

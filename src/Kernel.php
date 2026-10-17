@@ -60,7 +60,7 @@ final class Kernel
     ) {
     }
 
-    private function security(): \Psr\Log\LoggerInterface
+    private function security(): LoggerInterface
     {
         return $this->securityLogger ?? $this->logger;
     }
@@ -332,14 +332,16 @@ final class Kernel
         // outside debug mode (BSI CON.10.A10, APP.3.1.A12).
         $clientMessage = $status >= 500 && !($this->config['debug'] ?? false) ? 'Internal Server Error' : $message;
 
+        // Authentication/authorization failures and lockouts belong in the
+        // security log; other 4xx/5xx stay in the application log (5xx also
+        // reaches the error log).
+        $securityRelevant = in_array($status, [401, 403, 429], true);
         $level = match (true) {
             $status >= 500 => 'error',
-            in_array($status, [401, 403], true) => 'warning',
+            $securityRelevant => 'warning',
             default => 'info',
         };
-        // Authentication/authorization failures belong in the security log; other
-        // 4xx/5xx stay in the application log (5xx also reaches the error log).
-        $logger = in_array($status, [401, 403], true) ? $this->security() : $this->logger;
+        $logger = $securityRelevant ? $this->security() : $this->logger;
         $logger->log($level, 'Request failed with {status}: {message}', [
             'request_id' => $request->attribute('request_id'),
             'path' => $request->path,

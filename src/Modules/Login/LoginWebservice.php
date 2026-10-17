@@ -13,7 +13,6 @@ use bapersbw\Auth\SessionGuard;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
-use bapersbw\Modules\Users\UsersRepository;
 use bapersbw\Webservice;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -27,7 +26,7 @@ use Psr\Log\NullLogger;
  *   POST /login/logout                end the login session
  *   GET  /login/whoami                the bearer token's identity (401 if none)
  *   GET  /login/{provider}            begin login with a named provider
- *   GET|POST /login/{provider}/callback   complete login -> login session
+ *   POST /login/{provider}/callback   complete login (LDAP form / SAML ACS) -> login session
  *
  * The login session only serves the handshake: OAuth /authorize sends the
  * browser here (return_to) and issues the code once it comes back logged in.
@@ -48,7 +47,6 @@ final class LoginWebservice extends Webservice
     public function __construct(
         private readonly AuthManager $auth,
         private readonly SessionGuard $guard,
-        private readonly UsersRepository $users,
         private readonly RateLimiter $limiter,
         ?SecurityLogger $logger = null,
     ) {
@@ -88,7 +86,6 @@ final class LoginWebservice extends Webservice
         return $this->auth->provider($provider)->initiate($this->request);
     }
 
-    #[Route('GET', '/{provider}/callback')]
     #[Route('POST', '/{provider}/callback')]
     public function callback(string $provider): Response
     {
@@ -126,11 +123,6 @@ final class LoginWebservice extends Webservice
             $this->limiter->clear(self::THROTTLE, 'user', $keys['user']);
         }
 
-        // Roles come from the database (org tree), keyed by the user's posting.
-        $postingId = $identity->attribute('posting_id');
-        $roles = is_string($postingId) && $postingId !== '' ? $this->users->rolesForPosting($postingId) : [];
-        $identity = $identity->withRoles($roles);
-
         $this->guard->login($identity);
         $this->logger->info('Login succeeded via {provider}', [
             'provider' => $provider,
@@ -150,8 +142,10 @@ final class LoginWebservice extends Webservice
     }
 
     /**
-     * A same-origin relative path to return to after login, or null. Only
-     * relative paths are allowed, to prevent open-redirects.
+     * A same-origin relative path to return to after login, or null (BSI
+     * CON.10.A4: no open redirects). Besides "//host" and "/\host", control
+     * characters are refused too: browsers strip tabs/newlines from URLs, so
+     * "/<TAB>/evil.example" would turn into "//evil.example".
      */
     private function safeReturnTo(): ?string
     {
@@ -164,11 +158,8 @@ final class LoginWebservice extends Webservice
             return null;
         }
 
-        // Must be a single-slash absolute path on this host.
-        if (!str_starts_with($candidate, '/') || str_starts_with($candidate, '//') || str_starts_with($candidate, '/\\')) {
-            return null;
-        }
-
-        return $candidate;
+        // A single-slash absolute path on this host, without backslashes or
+        // control characters anywhere.
+        return preg_match('#^/(?![/\\\\])[^\\\\\x00-\x1F\x7F]*$#D', $candidate) === 1 ? $candidate : null;
     }
 }

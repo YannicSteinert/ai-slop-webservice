@@ -102,12 +102,12 @@ $config = [
      * Hardening.
      *
      * `throttle` limits failed authentications (BSI CON.10.A1/A6, APP.3.1.A1/A7):
-     * per scope ('login' = /login/{provider}/callback, 'token' = /oauth/token)
+     * per scope ('login' = /login/{provider}/callback, 'token' = /oauth/token
+     * and /oauth/revoke)
      * and per key kind ('user' = account name, 'client' = OAuth client id,
      * 'ip' = client address). After `max_attempts` failures within `decay`
      * seconds the key is locked (429 + Retry-After) until the window ends.
-     * `store` is 'database' (table auth_throttle, needs `migrate`) or 'memory'
-     * (tests only — counters vanish with the process).
+     * Counters live in the auth_throttle table (run `php bin/console migrate`).
      *
      * `hsts_max_age` is sent as Strict-Transport-Security on HTTPS requests
      * (0 disables it).
@@ -115,7 +115,6 @@ $config = [
     'security' => [
         'hsts_max_age' => 31536000,
         'throttle' => [
-            'store' => 'database',
             'limits' => [
                 'login' => [
                     'user' => ['max_attempts' => 5, 'decay' => 900],
@@ -156,8 +155,10 @@ $config = [
             // Service account for the DN lookup; leave empty for anonymous bind.
             'bind_dn' => '',
             'bind_password' => '',
-            'dn_format' => 'uid=%s,ou=people,dc=example,dc=com',
+            // Users are found by `user_attribute` under `base_dn` (Active
+            // Directory: 'sAMAccountName'), then bound with their own password.
             'base_dn' => 'ou=people,dc=example,dc=com',
+            'user_attribute' => 'uid',
             'attributes' => ['cn', 'mail', 'memberOf'],
         ],
 
@@ -215,7 +216,9 @@ $config = [
     'oauth2' => [
         'ttl' => 900,            // access token lifetime (seconds)
         'code_ttl' => 300,       // authorization code lifetime (seconds)
-        'refresh_ttl' => 1209600, // refresh token lifetime (seconds, 14 days)
+        // Maximum lifetime of a user login via OAuth (seconds, 14 days): refresh
+        // tokens rotate but keep this original expiry (BSI CON.10.A3).
+        'refresh_ttl' => 1209600,
     ],
 ];
 

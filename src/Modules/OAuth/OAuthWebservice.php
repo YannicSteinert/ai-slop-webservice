@@ -26,6 +26,7 @@ use Psr\Log\NullLogger;
  *                             grant_type=client_credentials
  *                             grant_type=authorization_code   (+ PKCE)
  *                             grant_type=refresh_token
+ *   POST /oauth/revoke      end an access or refresh token (RFC 7009)
  *
  * Client authentication on /token accepts HTTP Basic (client_id:client_secret)
  * or the same pair in the body. PKCE is mandatory for public clients and, when
@@ -126,9 +127,82 @@ final class OAuthWebservice extends Webservice
         $grant = (string) $this->request->input('grant_type', '');
 
         $keys = array_filter(['client' => $clientId, 'ip' => $this->request->clientIp]);
+        $denied = $this->authenticateClient($clientId, $secret, $keys);
+        if ($denied !== null) {
+            return $denied;
+        }
+
+        // Public (secret-less) clients get PKCE-protected user flows only. PKCE
+        // itself is enforced at /authorize and re-checked on code redemption.
+        if ($this->tokens->isPublicClient($clientId) && !in_array($grant, ['authorization_code', 'refresh_token'], true)) {
+            $this->logger->warning('Public client {client} attempted grant {grant}', [
+                'request_id' => $this->request->attribute('request_id'),
+                'client' => $clientId,
+                'grant' => $grant,
+            ]);
+
+            return $this->json(['error' => 'unauthorized_client'], 400);
+        }
+
+        $result = match ($grant) {
+            'client_credentials' => $this->tokens->issueClientToken($clientId),
+            'authorization_code' => $this->tokens->redeemAuthCode(
+                (string) $this->request->input('code', ''),
+                $clientId,
+                (string) $this->request->input('redirect_uri', ''),
+                $this->nullIfEmpty($this->request->input('code_verifier')),
+            ),
+            'refresh_token' => $this->tokens->refresh((string) $this->request->input('refresh_token', ''), $clientId),
+            default => false,
+        };
+
+        if ($result === false) {
+            return $this->json(['error' => 'unsupported_grant_type'], 400);
+        }
+        if ($result === null) {
+            $this->limiter->hit(self::THROTTLE, $keys); // a rejected code/refresh token counts as a failure
+            return $this->json(['error' => 'invalid_grant'], 400);
+        }
+
+        return $this->json($result);
+    }
+
+    /**
+     * End a token (RFC 7009). The client authenticates as on /token and may
+     * only revoke its own tokens; the answer is 200 whether or not the token
+     * existed.
+     */
+    #[Route('POST', '/revoke')]
+    public function revoke(): Response
+    {
+        [$clientId, $secret] = $this->clientCredentials();
+        $keys = array_filter(['client' => $clientId, 'ip' => $this->request->clientIp]);
+        $denied = $this->authenticateClient($clientId, $secret, $keys);
+        if ($denied !== null) {
+            return $denied;
+        }
+
+        $this->tokens->revoke((string) $this->request->input('token', ''), $clientId);
+        $this->logger->info('OAuth token revoked by client {client}', [
+            'request_id' => $this->request->attribute('request_id'),
+            'client' => $clientId,
+        ]);
+
+        return $this->ok([]);
+    }
+
+    /**
+     * Authenticate the calling client: a known client that proves its secret,
+     * or a public client (which has none). Returns the error response — 429
+     * while locked out, 401 for bad credentials (counted) — or null when OK.
+     *
+     * @param array<string, string> $keys throttle keys
+     */
+    private function authenticateClient(string $clientId, string $secret, array $keys): ?Response
+    {
         $retryAfter = $this->limiter->availableIn(self::THROTTLE, $keys);
         if ($retryAfter > 0) {
-            $this->logger->warning('OAuth token endpoint locked for {client}', [
+            $this->logger->warning('OAuth client {client} locked out', [
                 'request_id' => $this->request->attribute('request_id'),
                 'client' => $clientId,
                 'ip' => $this->request->clientIp,
@@ -138,71 +212,13 @@ final class OAuthWebservice extends Webservice
             return $this->json(['error' => 'slow_down'], 429)->withHeader('Retry-After', (string) $retryAfter);
         }
 
-        $response = $this->issue($clientId, $secret, $grant);
-
-        // Count failed client authentications and rejected grants.
-        if ($response->getStatus() === 401 || str_contains($response->getBody(), '"invalid_grant"')) {
-            $this->limiter->hit(self::THROTTLE, $keys);
+        if ($clientId !== ''
+            && ($this->tokens->isPublicClient($clientId) || $this->tokens->authenticateClient($clientId, $secret))
+        ) {
+            return null;
         }
 
-        return $response;
-    }
-
-    private function issue(string $clientId, string $secret, string $grant): Response
-    {
-        if ($clientId === '' || !$this->tokens->clientExists($clientId)) {
-            return $this->invalidClient($clientId);
-        }
-
-        if ($this->tokens->isPublicClient($clientId)) {
-            // Public (secret-less) client: PKCE-protected user flows only. PKCE
-            // itself is enforced at /authorize and re-checked on code redemption.
-            if ($grant !== 'authorization_code' && $grant !== 'refresh_token') {
-                $this->logger->warning('Public client {client} attempted grant {grant}', [
-                    'request_id' => $this->request->attribute('request_id'),
-                    'client' => $clientId,
-                    'grant' => $grant,
-                ]);
-
-                return $this->json(['error' => 'unauthorized_client'], 400);
-            }
-        } elseif (!$this->tokens->authenticateClient($clientId, $secret)) {
-            return $this->invalidClient($clientId);
-        }
-
-        return match ($grant) {
-            'client_credentials' => $this->json($this->tokens->issueClientToken($clientId)),
-            'authorization_code' => $this->grantAuthorizationCode($clientId),
-            'refresh_token' => $this->grantRefreshToken($clientId),
-            default => $this->json(['error' => 'unsupported_grant_type'], 400),
-        };
-    }
-
-    private function grantAuthorizationCode(string $clientId): Response
-    {
-        $result = $this->tokens->redeemAuthCode(
-            (string) $this->request->input('code', ''),
-            $clientId,
-            (string) $this->request->input('redirect_uri', ''),
-            $this->nullIfEmpty($this->request->input('code_verifier')),
-        );
-
-        return $result === null
-            ? $this->json(['error' => 'invalid_grant'], 400)
-            : $this->json($result);
-    }
-
-    private function grantRefreshToken(string $clientId): Response
-    {
-        $result = $this->tokens->refresh((string) $this->request->input('refresh_token', ''), $clientId);
-
-        return $result === null
-            ? $this->json(['error' => 'invalid_grant'], 400)
-            : $this->json($result);
-    }
-
-    private function invalidClient(string $clientId): Response
-    {
+        $this->limiter->hit(self::THROTTLE, $keys);
         $this->logger->warning('OAuth client authentication failed for {client}', [
             'request_id' => $this->request->attribute('request_id'),
             'client' => $clientId,

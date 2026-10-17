@@ -43,9 +43,10 @@ is **MSSQL** (`sqlsrv`, needs `ext-pdo_sqlsrv`):
     'host'     => 'localhost',
     'port'     => 1433,
     'database' => 'app',
-    'username' => 'sa',
+    'username' => 'app_service',  // a least-privilege login, never 'sa'
     'password' => '',
-    'encrypt'  => true,   // adds Encrypt + TrustServerCertificate for sqlsrv
+    'encrypt'  => true,           // TLS to the server
+    'trust_server_certificate' => false,  // verify its certificate (true only for self-signed dev servers)
 ],
 ```
 
@@ -94,8 +95,13 @@ Inherited CRUD:
 | `update($id, ['col' => $v, …])` | `UPDATE … WHERE id = ?` → affected rows |
 | `delete($id)` | `DELETE … WHERE id = ?` → affected rows |
 
-The generated SQL is portable across MSSQL and sqlite. For anything beyond
-simple CRUD, drop to `$this->db` (the `Connection`) as above.
+The generated SQL is portable across MSSQL and sqlite. Values are always bound
+as parameters. Column names (the array keys) can't be, so they must be plain
+identifiers (`[A-Za-z_][A-Za-z0-9_]*`), and anything else throws
+`InvalidArgumentException`. Passing request data straight in therefore can't
+inject SQL (BSI CON.10.A9), but pick the fields you accept anyway. For anything
+beyond simple CRUD, drop to `$this->db` (the `Connection`) as above, and always
+use `?` placeholders.
 
 ## How a repository reaches a webservice
 

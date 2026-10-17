@@ -53,20 +53,12 @@ row('resolved path', $req->path);
 row('url(/login) would be', $req->url('/login'));
 
 echo "\n== Logging ==\n";
-$logPath = (string) ($config['logging']['path'] ?? '');
-$logDir = $logPath !== '' ? dirname($logPath) : '';
-row('log path', $logPath);
+// Log contents are deliberately not shown here: they hold personal data.
+$logDir = (string) ($config['logging']['dir'] ?? dirname(__DIR__) . '/storage/logs');
 row('log dir', $logDir);
 row('log dir exists', is_dir($logDir) ? 'yes' : 'NO');
 row('log dir writable', (is_dir($logDir) && is_writable($logDir)) ? 'yes' : 'NO  <-- this is why there are no logs');
-if (is_file($logPath)) {
-    row('log file writable', is_writable($logPath) ? 'yes' : 'NO');
-    $lines = @file($logPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-    echo "\n-- last 25 log lines --\n";
-    echo $lines === [] ? "(empty)\n" : implode("\n", array_slice($lines, -25)) . "\n";
-} else {
-    row('log file', 'does not exist yet');
-}
+row('log files', (string) count(glob($logDir . '/*.log') ?: []));
 
 echo "\n== Database ==\n";
 $db = (array) ($config['database'] ?? []);

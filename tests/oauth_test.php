@@ -7,53 +7,16 @@ use bapersbw\Auth\Identity;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenStore;
-use bapersbw\Database\Connection;
 use bapersbw\Http\Request;
-use Psr\Log\NullLogger;
 
-// Inward OAuth2 uses the database, so these run only when sqlite is available
-// (php -d extension=pdo_sqlite tests/run.php). MSSQL is the production target.
-if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
-    test('oauth tests (skipped: no pdo_sqlite)', fn () => assert_true(true));
-
-    return;
-}
-
-const OAUTH_DDL = [
-    'CREATE TABLE oauth_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE,
-        client_id TEXT NOT NULL, principal TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)',
-    'CREATE TABLE oauth_clients (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL, secret_hash TEXT NOT NULL, redirect_uris TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)',
-    'CREATE TABLE oauth_auth_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, code_hash TEXT NOT NULL UNIQUE,
-        client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, principal TEXT NOT NULL, code_challenge TEXT,
-        code_challenge_method TEXT, expires_at INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)',
-    'CREATE TABLE oauth_refresh_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE,
-        client_id TEXT NOT NULL, principal TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)',
-];
-
-function oauth_connection(): Connection
-{
-    $db = new Connection(['driver' => 'sqlite', 'database' => ':memory:']);
-    foreach (OAUTH_DDL as $sql) {
-        $db->execute($sql);
-    }
-
-    return $db;
-}
+// The OAuth flows run against a migrated in-memory sqlite database
+// (MSSQL is the production target; the migrations cover both).
 
 /** @return array{0: Application, 1: Session, 2: array{client_id:string,client_secret:string}} */
 function oauth_app(string $redirectUri = 'https://app.example/callback'): array
 {
-    $config = test_config();
-    $modules = require dirname(__DIR__) . '/config/modules.php';
-
-    $session = new Session(native: false);
-    $app = new Application($config, $modules, $session, new NullLogger());
-    $db = $app->container->get(Connection::class);
-    foreach (OAUTH_DDL as $sql) {
-        $db->execute($sql);
-    }
-    $client = (new TokenStore($db))->createClient('Test Client', [$redirectUri]);
+    [$app, $session] = test_app();
+    $client = $app->container->get(TokenStore::class)->createClient('Test Client', [$redirectUri]);
 
     return [$app, $session, $client];
 }
@@ -94,8 +57,8 @@ function authorize_code(Application $app, Session $session, array $client, strin
 }
 
 test('client_credentials issues a token that validates to the client', function (): void {
-    $db = oauth_connection();
-    $store = new TokenStore($db, 900);
+    [$app] = test_app();
+    $store = $app->container->get(TokenStore::class);
     $client = $store->createClient('Svc', []);
 
     $token = $store->issueClientToken($client['client_id']);

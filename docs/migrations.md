@@ -117,9 +117,11 @@ The same console also hosts OAuth admin commands —
 2. **Tracks** applied migrations in a `migrations` table
    (`module`, `migration`, `batch`, `applied_at`), created automatically with
    driver-appropriate DDL (MSSQL or sqlite).
-3. **Applies** pending ones in a single new batch, recording each.
+3. **Applies** pending ones in a single new batch. Each migration and its
+   ledger record run in one transaction, so a failing migration leaves neither
+   a half-applied change nor a stale record.
 4. **Rolls back** the latest batch by calling `down()` in reverse and deleting
-   the records.
+   the records (again one transaction per migration).
 
 Because applied state is keyed by `module` + migration name, each module's
 history is independent while sharing one ledger table.
@@ -131,6 +133,8 @@ history is independent while sharing one ledger table.
   one instead.
 - Seeding data? A migration can `INSERT`, or write a small one-off script using
   the `Connection` directly.
+- Write DDL for both drivers (`match ($db->driver())`): the test client runs
+  every module's migrations against in-memory sqlite on boot.
 - Test migration mechanics locally against sqlite
   (`php -d extension=pdo_sqlite tests/run.php`); see
   [`tests/database_test.php`](../tests/database_test.php) for the pattern.

@@ -17,7 +17,7 @@ declare(strict_types=1);
  * module map in config/modules.php.
  */
 
-use bapersbw\Auth\DatabaseRateLimitStore;
+use bapersbw\Auth\RateLimiter;
 use bapersbw\Auth\TokenStore;
 use bapersbw\Database\Connection;
 use bapersbw\Database\Migrator;
@@ -90,7 +90,7 @@ switch ($command) {
         $removed = (new TokenStore($connection))->purgeExpired();
         echo "Purged {$removed} expired token(s).\n";
         // Also drop login/token throttle counters whose window has ended.
-        $throttled = (new DatabaseRateLimitStore($connection))->purgeExpired();
+        $throttled = (new RateLimiter($connection))->purgeExpired();
         echo "Purged {$throttled} expired throttle entr" . ($throttled === 1 ? 'y' : 'ies') . ".\n";
         break;
 

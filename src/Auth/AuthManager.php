@@ -12,8 +12,8 @@ use Psr\Log\NullLogger;
 /**
  * Builds and selects the outward login providers from config.
  *
- * `default` is the provider used by GET /login (LDAP for dev/fallback, SAML in
- * production); `enabled` gates which providers may be used at all.
+ * `default` is the provider used by GET /login (SAML in production, LDAP for
+ * dev/fallback); `enabled` gates which providers may be used at all.
  *
  * @see config/config.php → auth
  */
@@ -28,7 +28,6 @@ final class AuthManager
     public function __construct(
         private readonly array $config,
         ?SecurityLogger $logger = null,
-        private readonly ?Session $session = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -56,7 +55,7 @@ final class AuthManager
 
         return match ($name) {
             'ldap' => new LdapLoginProvider($config, $this->logger),
-            'saml' => new SamlLoginProvider($config, $this->session, $this->logger),
+            'saml' => new SamlLoginProvider($config, $this->logger),
             default => throw new HttpException(404, "Unknown login provider [$name]."),
         };
     }

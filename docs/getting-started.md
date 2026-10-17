@@ -13,9 +13,10 @@
 composer install
 ```
 
-This generates the autoloader (PSR-4: `bapersbw\` → `src/`) and installs the two
-runtime dependencies: `onelogin/php-saml` (SAML login), `monolog/monolog` +
-`psr/log` (logging).
+This generates the autoloader (PSR-4: `bapersbw\` → `src/`) and installs the
+runtime dependencies: `onelogin/php-saml` (SAML login) and `psr/log` (the
+logging interface; the logger itself is built in). PHP 8.3+ is required;
+`vendor/` is committed, so the server doesn't need composer.
 
 ## Run
 
@@ -126,15 +127,16 @@ src/
     Application.php   composition root (wires everything)
     Kernel.php        request orchestration
     Webservice.php    base class every module extends
-    Attributes/       #[Route], #[Authorize]
+    Attributes/       #[Route], #[Authorize], #[AllowAnonymous]
     Http/             Request, Response
     Routing/          Router, RouteMatch
     Container/         tiny autowiring DI container
     Database/         Connection, Repository, Migration, Migrator
-    Auth/             Identity, Session, guards, AuthManager, LDAP/SAML providers
+    Auth/             Identity, Session, guards, AuthManager, LDAP/SAML providers,
+                      TokenStore (OAuth2), RateLimiter (lockout)
     Policy/           PolicyInterface, Gate, AuthenticatedPolicy
-    Logging/          LoggerFactory (PSR-3 / Monolog)
-    Modules/          the modules themselves (Users, Login, …)
+    Logging/          FileLogger, LoggerFactory, SecurityLogger (PSR-3)
+    Modules/          the modules themselves (Users, Login, OAuth, …)
     Testing/          TestClient, TestResponse
 tests/             the test suite + runner
 storage/logs/      default log destination

@@ -2,23 +2,15 @@
 
 declare(strict_types=1);
 
-use bapersbw\Application;
 use bapersbw\Auth\Identity;
+use bapersbw\Auth\SamlLoginProvider;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\SessionGuard;
+use bapersbw\Auth\TokenStore;
 use bapersbw\Http\Request;
-use Psr\Log\NullLogger;
+use bapersbw\Modules\Users\UsersRepository;
 
 // BSI IT-Grundschutz CON.10 / APP.3.1 measures. See docs/security.md.
-
-/** @return array{0: Application, 1: Session} */
-function security_app(array $overrides = []): array
-{
-    $session = new Session(native: false);
-    $modules = require dirname(__DIR__) . '/config/modules.php';
-
-    return [new Application(test_config($overrides), $modules, $session, new NullLogger()), $session];
-}
 
 // ---- CON.10.A2: deny by default ---------------------------------------------
 
@@ -62,7 +54,7 @@ test('a successful login clears the failure count', function (): void {
 });
 
 test('one address is locked after 20 failures across accounts', function (): void {
-    [$app] = security_app();
+    [$app] = test_app();
 
     $attempt = static fn (string $user) => $app->handle(new Request(
         'POST',
@@ -121,7 +113,7 @@ test('responses carry the security headers', function (): void {
 });
 
 test('HSTS is sent on HTTPS requests', function (): void {
-    [$app] = security_app();
+    [$app] = test_app();
     $response = $app->handle(new Request('GET', '/login/whoami', secure: true));
 
     assert_true(str_contains($response->getHeaders()['Strict-Transport-Security'] ?? '', 'max-age=31536000'));
@@ -152,56 +144,154 @@ test('server errors are generic outside debug mode', function (): void {
     assert_true(!str_contains($body, 'idp_'), 'configuration details must not leak: ' . $body);
 });
 
-// ---- OAuth: PKCE S256 only, token endpoint throttling -----------------------
+// ---- OAuth: PKCE S256 only, token endpoint throttling, revocation ------------
 
-if (in_array('sqlite', PDO::getAvailableDrivers(), true)) {
-    test('PKCE "plain" is refused at /authorize', function (): void {
-        [$app, $session, $client] = oauth_app();
-        $app->container->get(SessionGuard::class)->login(new Identity('alice'));
+test('PKCE "plain" is refused at /authorize', function (): void {
+    [$app, $session, $client] = oauth_app();
+    $app->container->get(SessionGuard::class)->login(new Identity('alice'));
 
-        $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
-            'response_type' => 'code',
-            'client_id' => $client['client_id'],
-            'redirect_uri' => 'https://app.example/callback',
-            'code_challenge' => 'abc',
-            'code_challenge_method' => 'plain',
-        ]));
+    $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
+        'response_type' => 'code',
+        'client_id' => $client['client_id'],
+        'redirect_uri' => 'https://app.example/callback',
+        'code_challenge' => 'abc',
+        'code_challenge_method' => 'plain',
+    ]));
 
-        assert_same(302, $response->getStatus());
-        assert_true(str_contains($response->getHeaders()['Location'] ?? '', 'error=invalid_request'));
-    });
+    assert_same(302, $response->getStatus());
+    assert_true(str_contains($response->getHeaders()['Location'] ?? '', 'error=invalid_request'));
+});
 
-    test('an invalid bearer token is rejected even with a login session', function (): void {
-        [$app] = oauth_app();
-        $app->container->get(SessionGuard::class)->login(new Identity('alice'));
+test('an invalid bearer token is rejected even with a login session', function (): void {
+    [$app] = oauth_app();
+    $app->container->get(SessionGuard::class)->login(new Identity('alice'));
 
-        $response = $app->handle(new Request('GET', '/login/whoami', headers: ['authorization' => 'Bearer not-a-real-token']));
-        assert_same(401, $response->getStatus());
-    });
+    $response = $app->handle(new Request('GET', '/login/whoami', headers: ['authorization' => 'Bearer not-a-real-token']));
+    assert_same(401, $response->getStatus());
+});
 
-    test('an expired login session makes /authorize ask for login again', function (): void {
-        [$app, $session, $client] = oauth_app();
-        $app->container->get(SessionGuard::class)->login(new Identity('alice'));
-        $session->set('_auth_last_activity', time() - 100000);
+test('an expired login session makes /authorize ask for login again', function (): void {
+    [$app, $session, $client] = oauth_app();
+    $app->container->get(SessionGuard::class)->login(new Identity('alice'));
+    $session->set('_auth_last_activity', time() - 100000);
 
-        $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
-            'response_type' => 'code',
-            'client_id' => $client['client_id'],
-            'redirect_uri' => 'https://app.example/callback',
-        ]));
-        assert_true(str_contains($response->getHeaders()['Location'] ?? '', '/login?return_to='), 'should bounce to login');
-    });
+    $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
+        'response_type' => 'code',
+        'client_id' => $client['client_id'],
+        'redirect_uri' => 'https://app.example/callback',
+    ]));
+    assert_true(str_contains($response->getHeaders()['Location'] ?? '', '/login?return_to='), 'should bounce to login');
+});
 
-    test('the token endpoint locks a client after 10 failed authentications', function (): void {
-        [$app, , $client] = oauth_app();
-        $bad = 'Basic ' . base64_encode($client['client_id'] . ':wrong-secret');
-        $call = static fn () => $app->handle(new Request('POST', '/oauth/token', body: [
-            'grant_type' => 'client_credentials',
-        ], headers: ['authorization' => $bad]));
+test('the token endpoint locks a client after 10 failed authentications', function (): void {
+    [$app, , $client] = oauth_app();
+    $bad = 'Basic ' . base64_encode($client['client_id'] . ':wrong-secret');
+    $call = static fn () => $app->handle(new Request('POST', '/oauth/token', body: [
+        'grant_type' => 'client_credentials',
+    ], headers: ['authorization' => $bad]));
 
-        for ($i = 0; $i < 10; $i++) {
-            assert_same(401, $call()->getStatus());
-        }
-        assert_same(429, $call()->getStatus());
-    });
+    for ($i = 0; $i < 10; $i++) {
+        assert_same(401, $call()->getStatus());
+    }
+    assert_same(429, $call()->getStatus());
+});
+
+/** Run the authorization-code flow for alice and return the token response. */
+function alice_tokens(): array
+{
+    [$app, , $client] = oauth_app();
+    $store = $app->container->get(TokenStore::class);
+    $code = $store->createAuthCode($client['client_id'], 'https://app.example/callback', new Identity('alice'), null, null);
+
+    return [$app, $client, $store->redeemAuthCode($code, $client['client_id'], 'https://app.example/callback', null)];
 }
+
+test('POST /oauth/revoke ends an access token (CON.10.A3)', function (): void {
+    [$app, $client, $tokens] = alice_tokens();
+    $bearer = ['authorization' => 'Bearer ' . $tokens['access_token']];
+    assert_same(200, $app->handle(new Request('GET', '/login/whoami', headers: $bearer))->getStatus());
+
+    $revoke = $app->handle(new Request('POST', '/oauth/revoke', body: ['token' => $tokens['access_token']], headers: [
+        'authorization' => 'Basic ' . base64_encode($client['client_id'] . ':' . $client['client_secret']),
+    ]));
+    assert_same(200, $revoke->getStatus());
+    assert_same(401, $app->handle(new Request('GET', '/login/whoami', headers: $bearer))->getStatus());
+});
+
+test('POST /oauth/revoke needs client authentication', function (): void {
+    [$app, $client, $tokens] = alice_tokens();
+    $revoke = $app->handle(new Request('POST', '/oauth/revoke', body: [
+        'token' => $tokens['access_token'],
+        'client_id' => $client['client_id'],
+        'client_secret' => 'wrong',
+    ]));
+    assert_same(401, $revoke->getStatus());
+});
+
+test('refreshing never extends a login beyond its maximum lifetime', function (): void {
+    [$app, $client, $tokens] = alice_tokens();
+    $db = $app->container->get(\bapersbw\Database\Connection::class);
+    $before = (int) $db->selectOne('SELECT expires_at FROM oauth_refresh_tokens')['expires_at'];
+
+    $refreshed = $app->container->get(TokenStore::class)->refresh($tokens['refresh_token'], $client['client_id']);
+    assert_true(is_array($refreshed));
+    $after = (int) $db->selectOne('SELECT expires_at FROM oauth_refresh_tokens')['expires_at'];
+    assert_same($before, $after, 'the rotated refresh token keeps the original expiry');
+});
+
+// ---- CON.10.A4: redirects ---------------------------------------------------
+
+test('return_to only accepts same-origin paths', function (): void {
+    foreach (['//evil.example', '/\\evil.example', "/\t/evil.example", "/a\n", 'https://evil.example'] as $target) {
+        $response = ldap_login_to(client(), $target);
+        assert_same(200, $response->status(), 'unsafe return_to must not redirect: ' . json_encode($target));
+    }
+    assert_same(302, ldap_login_to(client(), '/oauth/authorize?x=1')->status());
+});
+
+function ldap_login_to(\bapersbw\Testing\TestClient $client, string $returnTo): \bapersbw\Testing\TestResponse
+{
+    return $client->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'secret', 'return_to' => $returnTo]);
+}
+
+// ---- SAML: the response must answer this browser's AuthnRequest -------------
+
+/** Minimal settings that let onelogin build an AuthnRequest (no real IdP involved). */
+function saml_config(): array
+{
+    return ['auth' => ['saml' => ['settings' => ['idp' => [
+        'entityId' => 'https://idp.example',
+        'singleSignOnService' => ['url' => 'https://idp.example/sso'],
+        'x509cert' => 'MIICdummy',
+    ]]]]];
+}
+
+test('SAML login remembers its AuthnRequest in a cross-site-capable cookie', function (): void {
+    [$app] = test_app(saml_config());
+    $https = $app->handle(new Request('GET', '/login/saml', secure: true));
+
+    assert_same(302, $https->getStatus());
+    assert_true(str_starts_with($https->getHeaders()['Location'] ?? '', 'https://idp.example/sso?SAMLRequest='));
+    $cookie = $https->getHeaders()['Set-Cookie'] ?? '';
+    assert_true(str_contains($cookie, SamlLoginProvider::REQUEST_COOKIE . '=ONELOGIN_'), $cookie);
+    assert_true(str_contains($cookie, 'SameSite=None') && str_contains($cookie, 'Secure') && str_contains($cookie, 'HttpOnly'), $cookie);
+});
+
+test('a SAML response without a pending AuthnRequest is rejected', function (): void {
+    [$app] = test_app(saml_config());
+    $response = $app->handle(new Request('POST', '/login/saml/callback', body: ['SAMLResponse' => 'x']));
+
+    assert_same(401, $response->getStatus());
+    assert_true(str_contains($response->getBody(), 'Authentication failed.'));
+});
+
+// ---- CON.10.A9: column names can't carry SQL --------------------------------
+
+test('repository rejects column names that are not plain identifiers', function (): void {
+    [$app] = test_app();
+    $users = $app->container->get(UsersRepository::class);
+
+    assert_throws(\InvalidArgumentException::class, fn () => $users->create(['username' => 'a', 'email) VALUES (1); --' => 'x']));
+    assert_throws(\InvalidArgumentException::class, fn () => $users->where(['1=1 OR username' => 'x']));
+    assert_true($users->create(['username' => 'ada']) !== '');
+});

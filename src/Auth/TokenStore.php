@@ -15,6 +15,11 @@ use bapersbw\Database\Connection;
  *                           with PKCE and refresh tokens.
  *   - refresh_token       — rotate a refresh token for a new access token.
  *
+ * Lifetimes (BSI CON.10.A3): access tokens live `ttl` seconds; a refresh token
+ * is single-use, and its successors inherit the original expiry, so a login
+ * lasts at most `refresh_ttl` seconds however often it is refreshed. Tokens
+ * can be ended explicitly with {@see revoke()} (POST /oauth/revoke).
+ *
  * All tokens/codes are stored only as SHA-256 hashes; `expires_at` is a unix
  * timestamp. Clients live in `oauth_clients`; the schema is owned by the OAuth
  * module. The HTTP endpoints (OAuthWebservice) are thin wrappers over this.
@@ -213,7 +218,23 @@ final class TokenStore
 
         $data = json_decode((string) $row['principal'], true);
 
-        return is_array($data) ? $this->issueTokens($clientId, Identity::fromArray($data), withRefresh: true) : null;
+        // The new refresh token keeps the old expiry: refreshing never extends
+        // the login beyond its maximum lifetime.
+        return is_array($data)
+            ? $this->issueTokens($clientId, Identity::fromArray($data), withRefresh: true, refreshExpiresAt: (int) $row['expires_at'])
+            : null;
+    }
+
+    /**
+     * End a token (access or refresh) issued to $clientId (RFC 7009). Unknown
+     * or foreign tokens are ignored, so the caller learns nothing about them.
+     */
+    public function revoke(string $rawToken, string $clientId): void
+    {
+        $hash = $this->hash($rawToken);
+        foreach ([self::ACCESS, self::REFRESH] as $table) {
+            $this->db->execute('DELETE FROM ' . $table . ' WHERE token_hash = ? AND client_id = ?', [$hash, $clientId]);
+        }
     }
 
     // ---- Resource server ---------------------------------------------------
@@ -251,7 +272,7 @@ final class TokenStore
     /**
      * @return array{access_token: string, token_type: string, expires_in: int, refresh_token?: string}
      */
-    private function issueTokens(string $clientId, Identity $identity, bool $withRefresh): array
+    private function issueTokens(string $clientId, Identity $identity, bool $withRefresh, ?int $refreshExpiresAt = null): array
     {
         $access = bin2hex(random_bytes(32));
         $this->db->execute(
@@ -265,7 +286,7 @@ final class TokenStore
             $refresh = bin2hex(random_bytes(32));
             $this->db->execute(
                 'INSERT INTO ' . self::REFRESH . ' (token_hash, client_id, principal, expires_at) VALUES (?, ?, ?, ?)',
-                [$this->hash($refresh), $clientId, json_encode($identity->toArray()), time() + $this->refreshTtl],
+                [$this->hash($refresh), $clientId, json_encode($identity->toArray()), $refreshExpiresAt ?? time() + $this->refreshTtl],
             );
             $result['refresh_token'] = $refresh;
         }

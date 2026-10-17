@@ -191,11 +191,13 @@ final class LdapLoginProvider implements LoginProviderInterface
             'display_name' => $username,
             'roles' => [],
             'attributes' => ['dn' => $dn],
-        ], $this->fetchAttributes($connection, $dn, $username));
+        ], $this->fetchAttributes($connection, $dn));
     }
 
     /**
-     * Anonymous-search the directory by uid to find the user's real DN.
+     * Search the directory for the user's entry and return its real DN. The
+     * user is looked up by `user_attribute` (default uid; sAMAccountName for
+     * Active Directory) under `base_dn`.
      *
      * @param \LDAP\Connection $connection
      */
@@ -208,7 +210,8 @@ final class LdapLoginProvider implements LoginProviderInterface
             return null;
         }
 
-        $filter = '(uid=' . ldap_escape($username, '', LDAP_ESCAPE_FILTER) . ')';
+        $attribute = (string) ($this->config['user_attribute'] ?? 'uid');
+        $filter = '(' . $attribute . '=' . ldap_escape($username, '', LDAP_ESCAPE_FILTER) . ')';
         $search = @ldap_search($connection, $baseDn, $filter, ['dn']);
         if ($search === false) {
             $this->logger->warning('LDAP search failed: {error}', ['error' => ldap_error($connection)]);
@@ -217,102 +220,44 @@ final class LdapLoginProvider implements LoginProviderInterface
         }
 
         $entries = ldap_get_entries($connection, $search);
-        if (($entries['count'] ?? 0) < 1 || !isset($entries[0]['dn'])) {
-            return null;
-        }
 
-        return (string) $entries[0]['dn'];
+        return isset($entries[0]['dn']) ? (string) $entries[0]['dn'] : null;
     }
 
     /**
-     * Read the configured attributes for the user (optional). `attributes` is
-     * the list to fetch; `base_dn` is searched if the bind DN can't be read
-     * directly. cn → display_name, memberOf → roles when present.
+     * Read the configured `attributes` from the user's own entry (bound as the
+     * user): cn → display_name, memberOf → roles. Binary values (e.g.
+     * objectGUID) are base64-encoded so the identity stays valid JSON.
      *
      * @param \LDAP\Connection $connection
      * @return array<string, mixed>
      */
-    private function fetchAttributes(mixed $connection, string $dn, string $username): array
+    private function fetchAttributes(mixed $connection, string $dn): array
     {
         $wanted = (array) ($this->config['attributes'] ?? []);
-        if ($wanted === []) {
-            return [];
-        }
-
-        // Read the user's own entry by DN.
-        $search = @ldap_read($connection, $dn, '(objectClass=*)', $wanted);
-        if ($search === false) {
-            // Fall back to a subtree search under base_dn by uid.
-            $baseDn = (string) ($this->config['base_dn'] ?? '');
-            if ($baseDn === '') {
-                return [];
-            }
-            $filter = '(uid=' . ldap_escape($username, '', LDAP_ESCAPE_FILTER) . ')';
-            $search = @ldap_search($connection, $baseDn, $filter, $wanted);
-        }
-        if ($search === false) {
-            return [];
-        }
-
-        $entries = ldap_get_entries($connection, $search);
-        if (!isset($entries[0])) {
-            $this->logger->debug('LDAP returned no entry for {user} when fetching attributes', ['user' => $username]);
-
-            return [];
-        }
+        $search = $wanted === [] ? false : @ldap_read($connection, $dn, '(objectClass=*)', $wanted);
+        $entry = $search === false ? [] : (ldap_get_entries($connection, $search)[0] ?? []);
 
         $attrs = [];
-        foreach ($entries[0] as $key => $value) {
-            if (!is_string($key) || $key === 'count') {
+        foreach ($entry as $key => $value) {
+            if (!is_string($key) || $key === 'count' || $key === 'dn') {
                 continue;
             }
-            if (is_array($value)) {
-                unset($value['count']);
-            }
-            $attrs[strtolower($key)] = $value;
-        }
-
-        // Debug: log exactly what the directory returned (names + values), with
-        // any binary / non-UTF-8 values rendered safely so logging can't fail.
-        $this->logger->debug('LDAP attributes returned for {user}: {attributes}', [
-            'user' => $username,
-            'attributes' => $this->loggableAttributes($attrs),
-        ]);
-
-        $result = ['attributes' => $attrs];
-        if (isset($attrs['cn'][0])) {
-            $result['display_name'] = $attrs['cn'][0];
-        }
-        if (isset($attrs['memberof'])) {
-            $result['roles'] = array_values((array) $attrs['memberof']);
-        }
-
-        return $result;
-    }
-
-    /**
-     * Render fetched attributes for logging: a map of name => values, with any
-     * non-UTF-8 (binary) value replaced by a "base64:…" marker so the log line
-     * is always valid, printable JSON.
-     *
-     * @param array<string, mixed> $attrs
-     * @return array<string, list<string>>
-     */
-    private function loggableAttributes(array $attrs): array
-    {
-        $safe = [];
-        foreach ($attrs as $name => $value) {
-            $values = is_array($value) ? array_values($value) : [$value];
-            $safe[$name] = array_map(
-                static function (mixed $v): string {
-                    $v = (string) $v;
-
-                    return preg_match('//u', $v) === 1 ? $v : 'base64:' . base64_encode($v);
-                },
+            $values = is_array($value) ? array_values(array_diff_key($value, ['count' => 0])) : [$value];
+            $attrs[strtolower($key)] = array_map(
+                static fn (mixed $v): string => preg_match('//u', (string) $v) === 1 ? (string) $v : 'base64:' . base64_encode((string) $v),
                 $values,
             );
         }
 
-        return $safe;
+        $result = ['attributes' => ['dn' => $dn] + $attrs];
+        if (isset($attrs['cn'][0])) {
+            $result['display_name'] = $attrs['cn'][0];
+        }
+        if (isset($attrs['memberof'])) {
+            $result['roles'] = $attrs['memberof'];
+        }
+
+        return $result;
     }
 }

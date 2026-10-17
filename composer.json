@@ -9,6 +9,6 @@
     "require": {
         "onelogin/php-saml": "^4.1",
         "psr/log": "^3.0",
-        "monolog/monolog": "^3"
+        "php": ">=8.3"
     }
 }

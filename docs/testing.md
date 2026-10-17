@@ -13,12 +13,10 @@ php tests/run.php
 The runner ([`tests/run.php`](../tests/run.php)) loads every `tests/*_test.php`,
 executes the registered cases and exits non-zero if any fail (CI-friendly).
 
-The database tests execute real SQL only when sqlite is available — enable it
-for the run:
-
-```bash
-php -d extension=pdo_sqlite tests/run.php
-```
+The suite needs **`pdo_sqlite`** (bundled with most PHP builds; otherwise run
+`php -d extension=pdo_sqlite tests/run.php`). Every test app runs on an
+in-memory sqlite database with all module migrations applied, so tokens,
+throttling and repositories behave as in production.
 
 ## Writing a test
 
@@ -29,8 +27,11 @@ A test file registers cases with `test('name', fn)` (from
 // tests/products_test.php
 <?php
 
+use bapersbw\Auth\Identity;
+
 test('GET /products returns a list', function (): void {
-    client()->get('/products')
+    client()->actingAs(new Identity('alice'))
+        ->get('/products')
         ->assertOk()
         ->assertJsonContains(['products' => []]);
 });
@@ -40,18 +41,25 @@ Helpers available in every test:
 
 | Helper | Use |
 |---|---|
-| `client($config = null, $modules = null)` | a fresh `TestClient` (defaults to the real config/modules) |
+| `client($config = null, $modules = null)` | a fresh `TestClient` on `test_config()` |
+| `test_config($overrides = [])` | the production config relaxed for tests: fake LDAP user `devuser`/`secret`, in-memory sqlite, no HTTPS-only cookie |
+| `test_app($overrides = [])` | `[$app, $session]`: a migrated `Application` to drive with raw `Request`s (e.g. to set `clientIp` or `secure`) |
+| `ldap_login($client, $user = 'devuser', $pass = 'secret')` | POST the LDAP login form |
 | `assert_true($cond, $msg = '')` | assert a boolean |
 | `assert_same($expected, $actual, $msg = '')` | strict equality |
 | `assert_throws($class, $fn)` | assert `$fn` throws that exception type |
 
+`test_config()` overrides merge recursively into associative arrays. For lists
+(e.g. `auth.enabled`), set the key on the returned array instead.
+
 ## The `TestClient`
 
 [`TestClient`](../src/Testing/TestClient.php) boots the whole `Application` with
-an **in-memory session** and a `NullLogger`, then lets you drive it:
+an **in-memory session**, a `NullLogger` and (with in-memory sqlite) the module
+migrations applied, then lets you drive it:
 
 ```php
-$client = client();                       // or TestClient::create(...)
+$client = client()->actingAs(new Identity('alice'));
 
 $client->get('/users/5/show');
 $client->post('/users', ['name' => 'Grace Hopper']);
@@ -62,38 +70,34 @@ $client->request('PATCH', '/users/5', body: [...], query: [...], headers: [...])
 
 Each call returns a [`TestResponse`](../src/Testing/TestResponse.php).
 
-### Session continuity
+### Authenticated requests
 
-One `TestClient` keeps a single in-memory session across requests, so the
-login handshake carries over. The API itself only accepts bearer tokens, and
-`actingAs()` issues a real one (the in-memory database is migrated on boot):
-
-```php
-$client = client();                          // test_config(): fake LDAP, in-memory sqlite
-ldap_login($client)->assertOk();             // POSTs the login form → login session
-$client->get('/users')->assertStatus(401);   // a session is not an API credential
-
-client()->actingAs(new Identity('alice'))    // real bearer token for alice
-    ->get('/users')->assertOk();
-```
-
-### Shortcuts for authenticated requests
+The API only accepts bearer tokens:
 
 ```php
 use bapersbw\Auth\Identity;
 
-// Seed a session identity without going through the login flow:
-$client->actingAs(new Identity('alice', roles: ['admin']))
-       ->get('/protected')->assertOk();
+// Issue a real token for an identity (via the OAuth code flow, no login):
+client()->actingAs(new Identity('alice', roles: ['admin']))
+    ->get('/users')->assertOk();
 
-// Send an inward OAuth2 bearer token (obtained from POST /oauth/token):
-$client->withToken($accessToken)
-       ->get('/users')->assertOk();
+// Or send a token you obtained yourself from POST /oauth/token:
+client()->withToken($accessToken)->get('/users')->assertOk();
 ```
 
-> Inward tokens are DB-backed and short-lived, so testing the inward path needs
-> a database (and the `oauth_tokens` table). See
-> [`tests/oauth_test.php`](../tests/oauth_test.php) for the full flow on sqlite.
+### The login session
+
+One `TestClient` keeps a single in-memory session across requests, so the
+login handshake carries over. It's never an API credential:
+
+```php
+$client = client();
+ldap_login($client)->assertOk();             // POSTs the login form → login session
+$client->get('/users')->assertStatus(401);   // the API still wants a token
+```
+
+[`tests/oauth_test.php`](../tests/oauth_test.php) runs the full
+authorize → login → code → token flow.
 
 ## Assertions — `TestResponse`
 
@@ -109,13 +113,9 @@ All assertions return `$this`, so they chain.
 
 ## Testing with a custom config
 
-`client()` (and `TestClient::create()`) accept overrides — useful for toggling
-auth providers, pointing at sqlite, etc.:
-
 ```php
-$config = require dirname(__DIR__) . '/config/config.php';
+$config = test_config();
 $config['auth']['enabled'] = ['ldap'];          // disable SAML for this test
-$config['database'] = ['driver' => 'sqlite', 'database' => ':memory:'];
 
 client($config)->get('/login/saml')->assertStatus(404);
 ```
@@ -141,8 +141,7 @@ $logger = new class extends AbstractLogger {
     }
 };
 
-TestClient::create(logger: $logger)
-    ->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'wrong']);
+ldap_login(TestClient::create(test_config(), logger: $logger), 'devuser', 'wrong');
 
 // then assert $logger->records contains a 'warning' with 'Login failed'
 ```
@@ -151,8 +150,8 @@ See [`tests/logging_test.php`](../tests/logging_test.php) for a complete example
 
 ## Database-backed tests
 
-Build a sqlite `Connection`, run a migration (or raw DDL), then exercise a
-repository. See [`tests/database_test.php`](../tests/database_test.php):
+Use the migrated database of a test app, or build your own sqlite
+`Connection`. See [`tests/database_test.php`](../tests/database_test.php):
 
 ```php
 $db = new Connection(['driver' => 'sqlite', 'database' => ':memory:']);
@@ -164,5 +163,10 @@ $id = (int) $repo->create(['name' => 'Gear']);
 assert_same('Gear', $repo->find($id)['name']);
 ```
 
-Guard such tests with `in_array('sqlite', PDO::getAvailableDrivers(), true)` so
-the suite still passes where sqlite isn't loaded.
+## What the suite covers
+
+Besides routing, login, OAuth and the database layer,
+[`tests/security_test.php`](../tests/security_test.php) pins down each BSI
+measure: deny-by-default, lockouts, session timeouts, security headers, the
+SAML request binding, token revocation and maximum login lifetime, redirect
+validation and SQL identifier checks. See [security.md](security.md).

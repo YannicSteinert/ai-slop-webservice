@@ -7,12 +7,12 @@ namespace bapersbw\Auth;
 use bapersbw\Http\Request;
 
 /**
- * The inward guard: resolves a client identity from an OAuth2 bearer token by
- * validating it against the {@see TokenStore} (the database).
+ * Resolves the caller's identity — a service or a user — from an OAuth2 bearer
+ * token, validated against the {@see TokenStore} (the database). This is the
+ * only API credential.
  *
- * It short-circuits when there is no bearer header, so ordinary requests
- * (browser sessions, anonymous calls) never touch the token store or the
- * database.
+ * It short-circuits when there is no bearer header, so anonymous requests
+ * never touch the database.
  */
 final class TokenGuard
 {

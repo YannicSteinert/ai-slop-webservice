@@ -126,6 +126,13 @@ final class Request
             return is_array($decoded) ? $decoded : [];
         }
 
+        // PHP only parses form bodies of POST requests; do PUT/PATCH/DELETE too.
+        if ($_POST === [] && str_contains($contentType, 'application/x-www-form-urlencoded')) {
+            parse_str(file_get_contents('php://input') ?: '', $parsed);
+
+            return $parsed;
+        }
+
         return $_POST;
     }
 
@@ -149,6 +156,19 @@ final class Request
     public function header(string $name, ?string $default = null): ?string
     {
         return $this->headers[strtolower($name)] ?? $default;
+    }
+
+    /** A cookie sent with the request (parsed from the Cookie header). */
+    public function cookie(string $name): ?string
+    {
+        foreach (explode(';', (string) $this->header('cookie', '')) as $pair) {
+            [$key, $value] = array_pad(explode('=', trim($pair), 2), 2, '');
+            if ($key === $name) {
+                return rawurldecode($value);
+            }
+        }
+
+        return null;
     }
 
     public function query(string $key, mixed $default = null): mixed

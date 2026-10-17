@@ -78,12 +78,15 @@ new Application(
 It:
 
 1. creates the `Container` and registers itself into it;
-2. builds the `LoggerInterface` (a Monolog logger via [`LoggerFactory`](../src/Logging/LoggerFactory.php));
-3. builds the `Session`, `SessionGuard`, `TokenGuard`;
-4. binds `AuthManager`, `SessionGuard` and a lazy `Connection` into the container
-   (so autowired webservices and repositories can receive them);
-5. creates the `Gate` and registers the built-in `authenticated` policy;
-6. constructs the `Kernel` with all of the above.
+2. builds the `LoggerInterface` and `SecurityLogger` (file loggers via [`LoggerFactory`](../src/Logging/LoggerFactory.php));
+3. builds the `Session`, `SessionGuard`, `RateLimiter`, `TokenStore` and `TokenGuard`;
+4. binds `AuthManager`, `SessionGuard`, `TokenStore`, `RateLimiter` and a lazy
+   `Connection` into the container (so autowired webservices and repositories
+   can receive them);
+5. defines the role resolver (roles from the org tree for identities with a
+   `posting_id`, re-read on every request);
+6. creates the `Gate` and registers the built-in `authenticated` policy;
+7. constructs the `Kernel` with all of the above.
 
 `$app->handle($request)` delegates to the Kernel. `$app->gate()` exposes the gate
 so you can register more policies (see [Authorization](authorization.md)).

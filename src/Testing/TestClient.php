@@ -34,7 +34,6 @@ final class TestClient
 
     public function __construct(
         private readonly Application $app,
-        private readonly Session $session,
     ) {
     }
 
@@ -48,15 +47,14 @@ final class TestClient
         $config ??= require $root . '/config/config.php';
         $modules ??= require $root . '/config/modules.php';
 
-        $session = new Session(native: false);
-        $app = new Application($config, $modules, $session, $logger ?? new NullLogger());
+        $app = new Application($config, $modules, new Session(native: false), $logger ?? new NullLogger());
 
         $database = (array) ($config['database'] ?? []);
         if (($database['driver'] ?? '') === 'sqlite' && ($database['database'] ?? '') === ':memory:') {
             (new Migrator($app->container->get(Connection::class)))->migrate(Migrator::discover($modules));
         }
 
-        return new self($app, $session);
+        return new self($app);
     }
 
     /**

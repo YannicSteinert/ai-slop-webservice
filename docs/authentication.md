@@ -57,7 +57,7 @@ and the SAML/LDAP mechanics in the providers.
 |---|---|
 | `GET /login` | begin login with the **default** provider |
 | `GET /login/{provider}` | begin login with a named provider (`ldap`, `saml`) |
-| `GET\|POST /login/{provider}/callback` | complete login → establish the login session |
+| `POST /login/{provider}/callback` | complete login (LDAP form / SAML ACS) → establish the login session |
 | `POST /login/logout` | end the login session |
 | `GET /login/whoami` | the bearer token's identity (401 if none) |
 
@@ -80,8 +80,18 @@ The JSON identity is a reduced view (`id`, `type`, `display_name`, `roles`,
   `429` with `Retry-After`, even for the right password, until the window ends.
   The counters live in the `auth_throttle` table, so run `php bin/console migrate`.
 - **SAML binding.** The SAML response must answer the AuthnRequest this
-  session started (InResponseTo). A response the browser didn't ask for, such as
-  one planted by a third party to log you into *their* account, is rejected.
+  browser started (InResponseTo). Its ID travels in a short-lived cookie
+  (`bapersbw_saml_request`, `SameSite=None; Secure` on HTTPS), because the IdP
+  posts the response cross-site and the `SameSite=Lax` session cookie isn't sent
+  with that POST. A response the browser didn't ask for, such as one planted by
+  a third party to log you into *their* account, is rejected.
+- **Redirects.** `return_to` / `RelayState` must be a same-origin path. `//host`,
+  backslashes and control characters (browsers strip tabs from URLs) are
+  refused, and the login then answers with JSON instead of redirecting.
+- **Roles.** Login keeps the provider's roles (LDAP `memberOf`, SAML
+  `attribute_map.roles`, or the fake user's `roles`). If the identity carries a
+  `posting_id` attribute, roles are instead read from the org tree on every API
+  request (see [authorization.md](authorization.md)).
 
 See [security.md](security.md) for how these map to the BSI requirements.
 
@@ -91,16 +101,16 @@ See [security.md](security.md) for how these map to the BSI requirements.
 
 ```php
 'auth' => [
-    'default' => 'ldap',            // provider for GET /login — set 'saml' in prod
-    'enabled' => ['ldap', 'saml'],  // providers that may be used at all
+    'default' => 'saml',            // provider for GET /login (dev overlay: 'ldap')
+    'enabled' => ['saml'],          // providers that may be used at all
 
     'ldap' => [ /* see below */ ],
     'saml' => [ /* see below */ ],
 ],
 ```
 
-`default` is what makes **LDAP the dev/fallback login and SAML the production
-default** — it's one config value, no code change.
+`default` is what makes **SAML the production default and LDAP the
+dev/fallback login**: one config value, no code change.
 
 ### LDAP ([`LdapLoginProvider`](../src/Auth/LdapLoginProvider.php))
 
@@ -127,9 +137,10 @@ Credential-based. Two modes, chosen by config:
     'start_tls'  => false,                       // true to upgrade a 389 connection to TLS
     'bind_dn'    => '',                          // service account for the DN lookup (empty = anonymous)
     'bind_password' => '',
-    'dn_format'  => 'uid=%s,ou=people,dc=example,dc=com', // %s = username
-    'attributes' => ['cn', 'mail', 'memberOf'], // optional: fetched after bind
-    'base_dn'    => 'ou=people,dc=example,dc=com', // fallback search base for attributes
+    'base_dn'    => 'ou=people,dc=example,dc=com', // where users are searched
+    'user_attribute' => 'uid',                   // AD: 'sAMAccountName'
+    'attributes' => ['cn', 'mail', 'memberOf'], // optional: read after the user's bind
+    'timeout'    => 5,                           // network timeout (seconds)
 ],
 ```
 
@@ -145,16 +156,17 @@ curl -c jar -X POST -d 'username=devuser&password=secret' \
 
 Real-LDAP config keys:
 
-- **`dn_format`** — the bind DN template (`%s` = username). Must match your
-  directory (e.g. AD: `%s@example.com` or `CN=%s,OU=Users,DC=example,DC=com`).
-  A wrong template is the most common cause of a failed login.
+- **`base_dn` / `user_attribute`**: the user's entry is searched under
+  `base_dn` by `(user_attribute=<username>)` (escaped), and the bind then uses
+  the DN that was found. Active Directory: `user_attribute => 'sAMAccountName'`.
 - **`start_tls`** — `true` upgrades a port-389 connection to TLS before binding;
   alternatively use `ldaps://` + port 636 and leave this false. One of the two is
   required.
 - **`bind_dn` / `bind_password`** — a service account for the DN lookup, for
   directories that don't allow anonymous search.
-- **`attributes`** — fetched after a successful bind; `cn` → display name,
-  `memberOf` → roles. `base_dn` is the fallback search base. Omit to skip.
+- **`attributes`**: read from the user's entry after a successful bind;
+  `cn` → display name, `memberOf` → roles. Binary values (e.g. `objectGUID`)
+  are stored base64-encoded. Omit to skip.
 
 Every failed bind returns the same generic **401 "Invalid credentials."** to the
 client, but the *real* reason is logged at `warning`:
@@ -162,8 +174,10 @@ client, but the *real* reason is logged at `warning`:
 - `LDAP (fake mode) auth failed: …` — you're still in `fake => true` mode (it
   never contacted the directory); set `fake => false` to use real LDAP.
 - `LDAP bind failed for <dn>: <error> <diagnostic>` — the directory rejected it;
-  the error text distinguishes a wrong `dn_format` (`Invalid DN syntax`), bad
-  credentials (AD subcode `52e`), unknown user (`525`), or connectivity/TLS.
+  the error text distinguishes bad credentials (AD subcode `52e`), a disabled
+  or expired account (`533`, `701`, `773`), or connectivity/TLS.
+- `LDAP: no entry found for uid …` / `LDAP lookup bind failed` — the user
+  doesn't exist under `base_dn`, or the service account can't search.
 
 ### SAML ([`SamlLoginProvider`](../src/Auth/SamlLoginProvider.php))
 
@@ -185,8 +199,9 @@ the SAMLResponse. The onelogin settings pass straight through from config:
 ],
 ```
 
-Until the IdP settings are filled in, hitting the SAML flow returns a clear
-"SAML is not correctly configured" error.
+Until the IdP settings are filled in, the SAML flow answers 500; the reason
+("SAML is not correctly configured: …") is in the log, and in the response
+only with `debug => true`.
 
 ## Inward OAuth2 (DB-backed)
 
@@ -203,8 +218,8 @@ There are no scopes/roles — a valid token simply identifies the principal.
 
 Pieces:
 
-- [`OAuthWebservice`](../src/Modules/OAuth/OAuthWebservice.php) — `GET /oauth/authorize`
-  and `POST /oauth/token`.
+- [`OAuthWebservice`](../src/Modules/OAuth/OAuthWebservice.php): `GET /oauth/authorize`,
+  `POST /oauth/token` and `POST /oauth/revoke`.
 - [`TokenStore`](../src/Auth/TokenStore.php) — the server core: clients, codes,
   access + refresh tokens. Everything is stored only as a SHA-256 **hash**;
   `expires_at` is a unix timestamp; `identity` is the principal's JSON.
@@ -220,7 +235,7 @@ Pieces:
 'oauth2' => [
     'ttl' => 900,             // access token lifetime (seconds)
     'code_ttl' => 300,        // authorization code lifetime
-    'refresh_ttl' => 1209600, // refresh token lifetime (14 days)
+    'refresh_ttl' => 1209600, // maximum login lifetime via refresh tokens (14 days)
 ],
 ```
 
@@ -277,7 +292,19 @@ curl -u <id>:<secret> -X POST http://localhost:8080/oauth/token \
 ```
 
 Refresh tokens are **rotated**: each use returns a new one and invalidates the
-old.
+old. The new one keeps the **original expiry**, so a login lasts at most
+`refresh_ttl` however often it's refreshed (BSI CON.10.A3).
+
+### Ending a token (logout for API clients)
+
+```bash
+curl -u <id>:<secret> -X POST http://localhost:8080/oauth/revoke -d 'token=<access or refresh token>'
+# → 200 {}   (also for unknown tokens, so nothing leaks)
+```
+
+A client can only revoke its own tokens. Public clients send `client_id` in the
+body instead of Basic auth. On logout, an app should revoke its refresh token
+(and access token) and call `POST /login/logout` to end the login session.
 
 ### Client-credentials flow (service-to-service)
 
@@ -293,12 +320,13 @@ The token identifies the **client** (`type: client`).
 ### Errors, expiry & cleanup
 
 - OAuth-style errors: `invalid_client` (401), `invalid_grant` (400),
-  `unsupported_grant_type` (400); `/authorize` redirects recoverable errors back
-  to a valid `redirect_uri` with `?error=…&state=…`.
+  `unsupported_grant_type` (400), `slow_down` (429 + `Retry-After`, after too
+  many failures); `/authorize` redirects recoverable errors back to a valid
+  `redirect_uri` with `?error=…&state=…`.
 - Expiry is enforced on every validation — a token past `expires_at` never
   authenticates. Cleanup: the access-token table self-purges via an MSSQL
-  trigger; run `php bin/console oauth:purge` (cron) to clear expired codes and
-  refresh tokens too.
+  trigger; run `php bin/console oauth:purge` (cron) to clear expired codes,
+  refresh tokens and throttle counters too.
 
 ### Swapping in another OAuth provider
 

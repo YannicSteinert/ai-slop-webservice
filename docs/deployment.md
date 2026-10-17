@@ -52,8 +52,12 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
 - [ ] **`auth.saml.settings`** → real `idp` (`entityId`, `singleSignOnService.url`,
       `x509cert`) and `sp` (`entityId`, `assertionConsumerService.url` pointing at
       `https://<you>/login/saml/callback`).
-- [ ] **`auth.ldap`** → real `host` / `dn_format` (and `base_dn`, `start_tls` as
-      needed).
+- [ ] **`auth.ldap`** (only if LDAP is enabled) → real `host`, `base_dn`,
+      `user_attribute` (AD: `sAMAccountName`), and `bind_dn`/`bind_password` if
+      the directory doesn't allow anonymous search.
+- [ ] **SAML behind HTTPS**: the AuthnRequest cookie is `SameSite=None; Secure`,
+      which browsers only accept over HTTPS. Without HTTPS, SAML login can't
+      complete.
 
 ## 3. Hardened defaults — don't weaken them ⚠️
 
