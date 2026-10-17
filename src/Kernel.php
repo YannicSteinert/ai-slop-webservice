@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace bapersbw;
 
+use bapersbw\Attributes\Authorize;
+use bapersbw\Auth\Identity;
 use bapersbw\Auth\Session;
-use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenGuard;
 use bapersbw\Container\Container;
 use bapersbw\Exceptions\HttpException;
@@ -15,6 +16,7 @@ use bapersbw\Logging\SecurityLogger;
 use bapersbw\Policy\Gate;
 use bapersbw\Routing\RouteMatch;
 use bapersbw\Routing\Router;
+use Closure;
 use Psr\Log\LoggerInterface;
 use ReflectionMethod;
 use ReflectionNamedType;
@@ -23,12 +25,20 @@ use Throwable;
 /**
  * Handles a request end to end:
  *
- *   1. start the session;
- *   2. resolve the identity (inward token first, then outward session);
- *   3. route to a module + attribute route;
- *   4. enforce the route's #[Authorize] policies;
- *   5. invoke the handler, binding arguments from the path and container;
- *   6. normalise the result and any HttpException into a Response.
+ *   1. resolve the identity from the bearer token (the only API credential)
+ *      and refresh its roles from the source of truth;
+ *   2. route to a module + attribute route;
+ *   3. enforce the route's #[Authorize] policies — or, when it has none and is
+ *      not #[AllowAnonymous], require an authenticated identity (deny by default);
+ *   4. invoke the handler, binding arguments from the path and container;
+ *   5. normalise the result and any HttpException into a Response, and stamp
+ *      the security and CORS headers on it;
+ *   6. persist the session, if the login flow used one.
+ *
+ * The session cookie is never an API credential: it only carries the login
+ * handshake (SAML/LDAP → /oauth/authorize), which reads it explicitly. As the
+ * browser never attaches a bearer token on its own, cross-site request forgery
+ * against the API is impossible by construction (BSI CON.10.A15).
  *
  * Steps 1, 2 and 4 used to be separate middleware; they are folded in here to
  * keep the framework small. New cross-cutting behaviour is added by editing
@@ -42,11 +52,11 @@ final class Kernel
         private readonly Container $container,
         private readonly LoggerInterface $logger,
         private readonly Session $session,
-        private readonly SessionGuard $sessionGuard,
         private readonly TokenGuard $tokenGuard,
         private readonly Gate $gate,
         private readonly array $config = [],
         private readonly ?SecurityLogger $securityLogger = null,
+        private readonly ?Closure $roleResolver = null,
     ) {
     }
 
@@ -67,9 +77,8 @@ final class Kernel
             'path' => $request->path,
         ]);
 
-        $this->session->start();
         $response = $this->process($request);
-        $this->session->save();
+        $this->session->save(); // no-op unless the login flow started it
 
         $this->logger->info('Request handled', [
             'request_id' => $requestId,
@@ -88,14 +97,11 @@ final class Kernel
         // declare GET/POST, so an OPTIONS would otherwise 405 with no CORS
         // headers and the browser would block the real request.
         if ($request->method === 'OPTIONS' && $request->header('access-control-request-method') !== null) {
-            return $this->applyCors($request, new Response('', 204));
+            return $this->applySecurityHeaders($request, $this->applyCors($request, new Response('', 204)));
         }
 
         try {
-            $identity = $this->tokenGuard->resolve($request) ?? $this->sessionGuard->user();
-            if ($identity !== null) {
-                $request = $request->withAttribute('identity', $identity);
-            }
+            $request = $this->authenticate($request);
 
             $match = $this->router->match($request);
             $this->enforcePolicies($match, $request);
@@ -107,7 +113,61 @@ final class Kernel
             $response = $this->renderThrowable($e, $request);
         }
 
-        return $this->applyCors($request, $response);
+        return $this->applySecurityHeaders($request, $this->applyCors($request, $response));
+    }
+
+    /**
+     * Attach the caller's identity from the bearer token. The identity's roles
+     * are re-read on every request, so a withdrawn role takes effect
+     * immediately rather than when the token expires.
+     */
+    private function authenticate(Request $request): Request
+    {
+        $identity = $this->tokenGuard->resolve($request);
+        if ($identity === null) {
+            return $request;
+        }
+
+        if ($this->roleResolver !== null) {
+            $roles = ($this->roleResolver)($identity);
+            if (is_array($roles)) {
+                $identity = $identity->withRoles(array_values($roles));
+            }
+        }
+
+        return $request->withAttribute('identity', $identity);
+    }
+
+    /**
+     * Baseline response headers (BSI CON.10.A14 / APP.3.1.A21). The API serves
+     * JSON, so the defaults are as tight as possible; a response that needs a
+     * different policy (the HTML login form) sets its own CSP first.
+     */
+    private function applySecurityHeaders(Request $request, Response $response): Response
+    {
+        $headers = $response->getHeaders();
+        $defaults = [
+            'Content-Security-Policy' => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            'X-Content-Type-Options' => 'nosniff',
+            'X-Frame-Options' => 'DENY',
+            'Referrer-Policy' => 'no-referrer',
+            'Cache-Control' => 'no-store',
+            'Pragma' => 'no-cache',
+            'Cross-Origin-Resource-Policy' => 'same-origin',
+        ];
+
+        foreach ($defaults as $name => $value) {
+            if (!isset($headers[$name])) {
+                $response->withHeader($name, $value);
+            }
+        }
+
+        $hsts = (int) ($this->config['security']['hsts_max_age'] ?? 31536000);
+        if ($request->secure && $hsts > 0) {
+            $response->withHeader('Strict-Transport-Security', 'max-age=' . $hsts . '; includeSubDomains');
+        }
+
+        return $response;
     }
 
     /**
@@ -164,7 +224,15 @@ final class Kernel
 
     private function enforcePolicies(RouteMatch $match, Request $request): void
     {
-        foreach ($match->policies as $authorize) {
+        $policies = $match->policies;
+
+        // Deny by default (BSI CON.10.A2): a route without policies still needs
+        // an authenticated caller unless it explicitly opts out.
+        if ($policies === [] && !$match->anonymous) {
+            $policies = [new Authorize('authenticated')];
+        }
+
+        foreach ($policies as $authorize) {
             if (!$this->gate->allows($authorize->policy, $request, $authorize->arguments)) {
                 $this->security()->warning('Authorization denied by policy {policy}', [
                     'request_id' => $request->attribute('request_id'),
@@ -172,7 +240,10 @@ final class Kernel
                     'path' => $request->path,
                 ]);
 
-                throw new HttpException(403, "Denied by policy [{$authorize->policy}].");
+                // Don't reveal which policy failed (BSI CON.10.A10); it is logged.
+                throw $request->attribute('identity') instanceof Identity
+                    ? new HttpException(403, 'Forbidden.')
+                    : new HttpException(401, 'Authentication required.', ['WWW-Authenticate' => 'Bearer']);
             }
         }
     }
@@ -226,24 +297,40 @@ final class Kernel
         return $arguments;
     }
 
+    /**
+     * Cast a path parameter to the handler's declared type. A value that isn't
+     * of that type is rejected with 400 rather than coerced (BSI CON.10.A8:
+     * "/users/abc/show" must not silently become user 0).
+     */
     private function cast(string $value, ?ReflectionNamedType $type): mixed
     {
         if (!$type instanceof ReflectionNamedType || !$type->isBuiltin()) {
             return $value;
         }
 
-        return match ($type->getName()) {
-            'int' => (int) $value,
-            'float' => (float) $value,
-            'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN),
+        $cast = match ($type->getName()) {
+            'int' => filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE),
+            'float' => filter_var($value, FILTER_VALIDATE_FLOAT, FILTER_NULL_ON_FAILURE),
+            'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
             default => $value,
         };
+
+        if ($cast === null) {
+            throw new HttpException(400, 'Invalid path parameter.');
+        }
+
+        return $cast;
     }
 
     private function renderHttpException(HttpException $e, Request $request): Response
     {
         $status = $e->getStatusCode();
         $message = $e->getMessage() !== '' ? $e->getMessage() : 'Error';
+
+        // Server-side failures can carry configuration details (LDAP host, SAML
+        // setup, missing policy names); those go to the log, never to the client
+        // outside debug mode (BSI CON.10.A10, APP.3.1.A12).
+        $clientMessage = $status >= 500 && !($this->config['debug'] ?? false) ? 'Internal Server Error' : $message;
 
         $level = match (true) {
             $status >= 500 => 'error',
@@ -260,7 +347,7 @@ final class Kernel
             'message' => $message,
         ]);
 
-        $response = Response::json(['error' => $message, 'status' => $status], $status);
+        $response = Response::json(['error' => $clientMessage, 'status' => $status], $status);
         foreach ($e->getHeaders() as $name => $value) {
             $response->withHeader($name, $value);
         }

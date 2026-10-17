@@ -1,17 +1,25 @@
 # Authentication
 
-There are two authentication surfaces, by design:
+**The API accepts exactly one credential: an OAuth2 bearer token.** How a
+caller gets one depends on who it is:
 
-| Surface | Who | How | Guard |
-|---|---|---|---|
-| **Outward** | humans | SAML (production) or LDAP (dev/fallback) → a session cookie | [`SessionGuard`](../src/Auth/SessionGuard.php) |
-| **Inward** | other services (e.g. an onboarding app) | OAuth2 bearer token | [`TokenGuard`](../src/Auth/TokenGuard.php) |
+| Caller | How it gets a token |
+|---|---|
+| a service (e.g. an onboarding app) | `client_credentials` at `POST /oauth/token` |
+| a human, through an app | SAML (production) or LDAP (dev/fallback) login, then `authorization_code` + PKCE |
 
-**Resolution vs. enforcement are separate.** The Kernel *resolves* an identity
-(tries the token guard first, then the session guard) and attaches it to the
-request as the `identity` attribute. It never rejects on its own — requiring
-auth is a [policy](authorization.md) decision. So a route is public unless a
-policy says otherwise.
+The human login creates a short-lived **login session**
+([`SessionGuard`](../src/Auth/SessionGuard.php)), but only for the handshake:
+`/oauth/authorize` reads it to know whom to issue the code for. The kernel never
+accepts the session cookie as an API credential. A browser never sends a bearer
+token on its own, so cross-site request forgery against the API isn't possible,
+and there are no CSRF tokens.
+
+**Resolution vs. enforcement are separate.** The Kernel *resolves* the identity
+from the bearer token and attaches it to the request as the `identity`
+attribute. Requiring it is a [policy](authorization.md) decision. Routes are
+deny-by-default: without `#[AllowAnonymous]`, a route needs a valid token
+(`401` with `WWW-Authenticate: Bearer` otherwise).
 
 ## The Identity
 
@@ -49,13 +57,33 @@ and the SAML/LDAP mechanics in the providers.
 |---|---|
 | `GET /login` | begin login with the **default** provider |
 | `GET /login/{provider}` | begin login with a named provider (`ldap`, `saml`) |
-| `GET\|POST /login/{provider}/callback` | complete login → establish the session |
-| `GET /login/logout` | clear the session |
-| `GET /login/whoami` | the current identity (401 if none) |
+| `GET\|POST /login/{provider}/callback` | complete login → establish the login session |
+| `POST /login/logout` | end the login session |
+| `GET /login/whoami` | the bearer token's identity (401 if none) |
 
 On success the callback calls `SessionGuard::login($identity)`, which rotates the
-session id and stores the identity. It returns the identity as JSON (API-first);
-a browser-facing deployment can switch this to a redirect.
+session id and stores the identity. If the login started from `/oauth/authorize`
+(`return_to`), it redirects back there and the code is issued. Otherwise it
+returns the identity as JSON. Either way, calling the API needs a token.
+
+The JSON identity is a reduced view (`id`, `type`, `display_name`, `roles`,
+`provider`). Raw directory attributes stay on the server.
+
+### Login session lifetime, lockout
+
+- **Timeouts.** A login session ends after `session.idle_timeout` seconds
+  without a request (default 30 min) and `session.absolute_timeout` seconds
+  after login (default 8 h), whatever the cookie says. After that,
+  `/oauth/authorize` sends the user to log in again.
+- **Lockout.** Failed logins are counted per account and per client address
+  (`security.throttle.limits.login`). Past the limit, the callback answers
+  `429` with `Retry-After`, even for the right password, until the window ends.
+  The counters live in the `auth_throttle` table, so run `php bin/console migrate`.
+- **SAML binding.** The SAML response must answer the AuthnRequest this
+  session started (InResponseTo). A response the browser didn't ask for, such as
+  one planted by a third party to log you into *their* account, is rejected.
+
+See [security.md](security.md) for how these map to the BSI requirements.
 
 ### Configuration
 
@@ -80,7 +108,8 @@ Credential-based. Two modes, chosen by config:
 
 ```php
 'ldap' => [
-    // DEV / FALLBACK: authenticate against these users, no LDAP server needed.
+    // DEV ONLY (set it in config.local.php): authenticate against these users,
+    // no LDAP server needed. The production baseline has 'fake' => false.
     'fake'  => true,
     'users' => [
         'devuser' => [
@@ -91,24 +120,27 @@ Credential-based. Two modes, chosen by config:
         ],
     ],
 
-    // REAL LDAP (when 'fake' => false), via ext-ldap:
-    'host'       => 'ldap://ldap.example.com', // or ldaps://… for LDAPS
-    'port'       => 389,                        // 636 for LDAPS
+    // REAL LDAP (when 'fake' => false), via ext-ldap. Must be encrypted:
+    // ldaps:// or StartTLS; plain ldap:// without StartTLS is refused.
+    'host'       => 'ldaps://ldap.example.com', // or ldap://… with start_tls
+    'port'       => 636,                         // 389 with start_tls
+    'start_tls'  => false,                       // true to upgrade a 389 connection to TLS
+    'bind_dn'    => '',                          // service account for the DN lookup (empty = anonymous)
+    'bind_password' => '',
     'dn_format'  => 'uid=%s,ou=people,dc=example,dc=com', // %s = username
-    'start_tls'  => false,                      // true to upgrade a 389 connection to TLS
     'attributes' => ['cn', 'mail', 'memberOf'], // optional: fetched after bind
     'base_dn'    => 'ou=people,dc=example,dc=com', // fallback search base for attributes
 ],
 ```
 
-`initiate()` renders a tiny HTML login form that POSTs to the callback;
-`complete()` reads `username`/`password` and verifies them. API clients can POST
-credentials straight to `/login/ldap/callback` and skip the form.
+`initiate()` renders a tiny HTML login form that POSTs to the callback.
+`complete()` reads `username`/`password` and verifies them. You can also POST
+credentials straight to `/login/ldap/callback` and skip the form; that only
+establishes the login session, and the API still wants a token:
 
 ```bash
 curl -c jar -X POST -d 'username=devuser&password=secret' \
      http://localhost:8080/login/ldap/callback
-curl -b jar http://localhost:8080/login/whoami
 ```
 
 Real-LDAP config keys:
@@ -117,7 +149,10 @@ Real-LDAP config keys:
   directory (e.g. AD: `%s@example.com` or `CN=%s,OU=Users,DC=example,DC=com`).
   A wrong template is the most common cause of a failed login.
 - **`start_tls`** — `true` upgrades a port-389 connection to TLS before binding;
-  alternatively use `ldaps://` + port 636 and leave this false.
+  alternatively use `ldaps://` + port 636 and leave this false. One of the two is
+  required.
+- **`bind_dn` / `bind_password`** — a service account for the DN lookup, for
+  directories that don't allow anonymous search.
 - **`attributes`** — fetched after a successful bind; `cn` → display name,
   `memberOf` → roles. `base_dn` is the fallback search base. Omit to skip.
 
@@ -276,12 +311,13 @@ that returns an `?Identity` — nothing else changes.
 [`Session`](../src/Auth/Session.php) wraps PHP's native session in production and
 is an in-memory array in tests (the `TestClient` uses the in-memory mode). Cookie
 settings come from `config` → `session` (name, lifetime, `secure`, `http_only`,
-`same_site`). The Kernel starts the session at the beginning of each request and
-saves it at the end; you rarely touch it directly — go through `SessionGuard`.
+`same_site`). It starts lazily, so only the login flow ever creates a session
+cookie. API calls never do. The Kernel saves it at the end of the request; go
+through `SessionGuard` rather than touching it directly.
 
-The session cookie keeps a human logged in for the session's lifetime; tune its
-duration via `config` → `session` (`lifetime`). There is no separate "remember
-me" layer — SAML/LDAP logins live in the session.
+The login session lets a user run several `/oauth/authorize` flows without
+logging in again, until `session.idle_timeout` / `absolute_timeout`. There is
+no "remember me" layer.
 
 ## Adding authentication requirements to routes
 

@@ -106,10 +106,10 @@ module has both a literal route and a `{param}` route that could match the same
 path, declare the literal one **first**. The Login module relies on this:
 
 ```php
-#[Route('GET', '/logout')]     // declared before…
-public function logout() { ... }
+#[Route('GET', '/whoami')]     // declared before…
+public function whoami() { ... }
 
-#[Route('GET', '/{provider}')] // …this, so /login/logout isn't read as provider="logout"
+#[Route('GET', '/{provider}')] // …this, so /login/whoami isn't read as provider="whoami"
 public function begin(string $provider) { ... }
 ```
 

@@ -38,15 +38,26 @@ final class LdapLoginProvider implements LoginProviderInterface
         $action = htmlspecialchars($request->url('/login/ldap/callback'), ENT_QUOTES);
         $html = <<<HTML
             <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
-            <body><form method="post" action="{$action}">
+            <body><form method="post" action="{$action}" autocomplete="off">
               <input type="hidden" name="return_to" value="{$returnTo}">
-              <label>Username <input name="username" autofocus></label><br>
-              <label>Password <input name="password" type="password"></label><br>
+              <label>Username <input name="username" autocomplete="username" autofocus></label><br>
+              <label>Password <input name="password" type="password" autocomplete="current-password"></label><br>
               <button type="submit">Sign in</button>
             </form></body></html>
             HTML;
 
-        return new Response($html, 200, ['Content-Type' => 'text/html; charset=utf-8']);
+        return new Response($html, 200, [
+            'Content-Type' => 'text/html; charset=utf-8',
+            // No scripts or styles at all; the form may only post back to us.
+            'Content-Security-Policy' => "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ]);
+    }
+
+    public function subject(Request $request): ?string
+    {
+        $username = trim((string) $request->input('username', ''));
+
+        return $username === '' ? null : $username;
     }
 
     public function complete(Request $request): Identity
@@ -114,25 +125,41 @@ final class LdapLoginProvider implements LoginProviderInterface
             return null; // avoid accidental anonymous bind
         }
 
-        $connection = @ldap_connect((string) ($this->config['host'] ?? ''), (int) ($this->config['port'] ?? 389));
+        $host = (string) ($this->config['host'] ?? '');
+        $startTls = (bool) ($this->config['start_tls'] ?? true);
+
+        // Passwords must never cross the network in clear (BSI APP.3.1.A11):
+        // require ldaps:// or StartTLS.
+        if (!str_starts_with(strtolower($host), 'ldaps://') && !$startTls) {
+            $this->logger->error('LDAP refused: {host} is neither ldaps:// nor StartTLS', ['host' => $host]);
+            throw new HttpException(500, 'LDAP connection is not encrypted (use ldaps:// or start_tls).');
+        }
+
+        $connection = @ldap_connect($host, (int) ($this->config['port'] ?? 389));
         if ($connection === false) {
             throw new HttpException(500, 'Unable to connect to the LDAP server (check host/port).');
         }
         ldap_set_option($connection, LDAP_OPT_PROTOCOL_VERSION, 3);
         ldap_set_option($connection, LDAP_OPT_REFERRALS, 0);
+        ldap_set_option($connection, LDAP_OPT_NETWORK_TIMEOUT, (int) ($this->config['timeout'] ?? 5));
 
-        if ($this->config['start_tls'] ?? false) {
+        if ($startTls && !str_starts_with(strtolower($host), 'ldaps://')) {
             if (!@ldap_start_tls($connection)) {
                 $this->logger->warning('LDAP StartTLS failed: {error}', ['error' => ldap_error($connection)]);
                 throw new HttpException(500, 'LDAP StartTLS negotiation failed.');
             }
         }
 
-        // Step 1: anonymous bind, then search by uid to discover the user's
-        // real DN. We cannot construct it from a template because the entries
-        // are indexed by uid but their DN is keyed on another attribute (cn).
-        if (!@ldap_bind($connection)) {
-            $this->logger->warning('LDAP anonymous bind (for DN lookup) failed: {error}', [
+        // Step 1: bind for the DN lookup — as the configured service account,
+        // or anonymously if none is set — then search by uid to discover the
+        // user's real DN. We cannot construct it from a template because the
+        // entries are indexed by uid but their DN is keyed on another attribute (cn).
+        $bindDn = $this->config['bind_dn'] ?? null;
+        $bound = is_string($bindDn) && $bindDn !== ''
+            ? @ldap_bind($connection, $bindDn, (string) ($this->config['bind_password'] ?? ''))
+            : @ldap_bind($connection);
+        if (!$bound) {
+            $this->logger->warning('LDAP lookup bind failed: {error}', [
                 'error' => ldap_error($connection),
             ]);
 

@@ -1,3 +1,7 @@
+# Re-allow this directory (the project root's .htaccess denies everything).
+Require all granted
+Options -Indexes
+
 RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^ index.php [L]

@@ -13,9 +13,8 @@ policies are wired once and stay out of your way.
 ```
 public/index.php → Application (composition root)
    └─ Kernel::handle(Request)
-        ├─ start session
         ├─ answer CORS preflight (OPTIONS) early
-        ├─ resolve identity             token guard, then session guard
+        ├─ resolve identity             bearer token only
         ├─ Router::match()              resolve module → match attribute route
         ├─ enforce #[Authorize] policies via the Gate
         ├─ invoke handler               bind args from path + container → Response
@@ -61,16 +60,18 @@ It can be developed and tested in isolation (`TestClient::create(modules: ['onbo
 
 ## Authentication
 
-Two surfaces, selected per request by the guards:
+The API accepts one credential: an **OAuth2 bearer token** (`TokenGuard`).
 
-| Surface | Audience | Mechanism | Guard |
-|---|---|---|---|
-| **Outward** | humans | SAML (prod) / LDAP (dev & fallback), session cookie | `SessionGuard` |
-| **Inward** | other services (e.g. the onboarding app) | OAuth2 bearer token | `TokenGuard` |
+| Caller | Gets a token via |
+|---|---|
+| other services (e.g. the onboarding app) | `client_credentials` |
+| humans, through an app | SAML (prod) / LDAP (dev & fallback) login → `authorization_code` + PKCE |
 
-The Kernel *resolves* the identity (inward token first, then the session) and
-attaches it to the request; it never rejects on its own. Rejection is a
-**policy** decision, keeping resolution and enforcement separate.
+The human login keeps a short **login session** (`SessionGuard`) only for that
+handshake; it is never accepted as an API credential, so there is no CSRF
+surface. The Kernel *resolves* the identity from the token and attaches it to
+the request. Rejection is a **policy** decision, and routes without
+`#[Authorize]` need a token unless they are `#[AllowAnonymous]`.
 
 ### Outward login (`/login`)
 
@@ -78,9 +79,9 @@ Provider selection is config-driven (`config/config.php` → `auth`):
 
 ```php
 'auth' => [
-    'default' => 'ldap',            // provider for GET /login — 'saml' in prod
-    'enabled' => ['ldap', 'saml'],
-    'ldap'    => ['fake' => true, 'users' => [...]],   // dev/fallback, no server
+    'default' => 'saml',            // provider for GET /login (dev overlay: 'ldap')
+    'enabled' => ['saml'],
+    'ldap'    => ['fake' => false, 'users' => []],     // fake => true only in config.local.php
     'saml'    => ['settings' => [/* onelogin/php-saml settings */]],
 ],
 ```
@@ -91,8 +92,8 @@ Routes:
 GET  /login                      begin login with the default provider
 GET  /login/{provider}           begin login with a named provider
 GET|POST /login/{provider}/callback   complete login (SAML ACS / LDAP form) → session
-GET  /login/logout               clear the session
-GET  /login/whoami               current identity (401 if none)
+POST /login/logout               end the login session
+GET  /login/whoami               the bearer token's identity (401 if none)
 ```
 
 - **LDAP** is credential-based. In dev (`fake => true`) it authenticates against
@@ -170,12 +171,12 @@ A dependency-free client boots the app with an in-memory session:
 ```php
 use bapersbw\Testing\TestClient;
 
-$client = TestClient::create();
-$client->get('/users/5/show')->assertOk()->assertJsonContains(['id' => 5]);
+client()->actingAs(new Identity('alice'))             // tests/support.php: test_config()
+    ->get('/users/5/show')->assertOk()->assertJsonContains(['id' => 5]);
 
-$client->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'secret'])
-       ->assertOk();
-$client->get('/login/whoami')->assertOk();            // session carried over
+$client = client();
+ldap_login($client)->assertOk();                      // LDAP form POST → login session
+$client->get('/users')->assertStatus(401);            // the API wants a bearer token
 
 $client->actingAs(new Identity('alice', roles: ['admin']))->get('/protected');
 $client->withToken($accessToken)->get('/users');  // inward path (token from /oauth/token)

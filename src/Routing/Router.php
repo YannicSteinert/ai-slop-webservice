@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace bapersbw\Routing;
 
+use bapersbw\Attributes\AllowAnonymous;
 use bapersbw\Attributes\Authorize;
 use bapersbw\Attributes\Route;
 use bapersbw\Exceptions\HttpException;
@@ -25,7 +26,7 @@ final class Router
     /** @var array<string, class-string<Webservice>> */
     private array $modules;
 
-    /** @var array<class-string, list<array{method: string, regex: string, names: list<string>, handler: string, policies: list<Authorize>}>> */
+    /** @var array<class-string, list<array{method: string, regex: string, names: list<string>, handler: string, policies: list<Authorize>, anonymous: bool}>> */
     private array $cache = [];
 
     /** @param array<string, class-string<Webservice>> $modules */
@@ -60,7 +61,13 @@ final class Router
                 $parameters[$name] = $m[$name];
             }
 
-            return new RouteMatch($class, $route['handler'], $parameters, $route['policies']);
+            return new RouteMatch(
+                $class,
+                $route['handler'],
+                $parameters,
+                $route['policies'],
+                $route['anonymous'],
+            );
         }
 
         if ($allowed !== []) {
@@ -72,7 +79,7 @@ final class Router
 
     /**
      * @param class-string $class
-     * @return list<array{method: string, regex: string, names: list<string>, handler: string, policies: list<Authorize>}>
+     * @return list<array{method: string, regex: string, names: list<string>, handler: string, policies: list<Authorize>, anonymous: bool}>
      */
     private function routesFor(string $class): array
     {
@@ -82,10 +89,12 @@ final class Router
 
         $reflection = new ReflectionClass($class);
         $classPolicies = $this->policies($reflection->getAttributes(Authorize::class));
+        $classAnonymous = $reflection->getAttributes(AllowAnonymous::class) !== [];
 
         $routes = [];
         foreach ($reflection->getMethods() as $method) {
             $policies = array_merge($classPolicies, $this->policies($method->getAttributes(Authorize::class)));
+            $anonymous = $classAnonymous || $method->getAttributes(AllowAnonymous::class) !== [];
 
             foreach ($method->getAttributes(Route::class) as $attribute) {
                 /** @var Route $route */
@@ -98,6 +107,7 @@ final class Router
                     'names' => $names,
                     'handler' => $method->getName(),
                     'policies' => $policies,
+                    'anonymous' => $anonymous,
                 ];
             }
         }

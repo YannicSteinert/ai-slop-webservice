@@ -10,11 +10,11 @@ class does.
 public/index.php
    └─ Application (composition root: wires everything from config)
         └─ Kernel::handle(Request)
-             1. assign a request_id, start the session
+             1. assign a request_id
              2. CORS preflight?  — answer OPTIONS immediately (204 + CORS headers)
-             3. resolve identity  — TokenGuard (bearer), else SessionGuard (cookie)
+             3. resolve identity  — TokenGuard (bearer token; the only API credential)
              4. Router::match()    — module → attribute route
-             5. enforce policies   — each #[Authorize] checked via the Gate
+             5. enforce policies   — each #[Authorize] checked via the Gate (none = authenticated)
              6. dispatch           — instantiate the webservice, bind args, invoke
              7. normalise result   — Response / null(204) / value(JSON)
              8. apply CORS headers to the response

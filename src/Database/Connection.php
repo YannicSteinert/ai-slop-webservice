@@ -140,7 +140,11 @@ final class Connection
                 $this->config['host'] ?? 'localhost',
                 (int) ($this->config['port'] ?? 1433),
                 $this->config['database'] ?? '',
-                ($this->config['encrypt'] ?? true) ? ';Encrypt=1;TrustServerCertificate=1' : '',
+                ($this->config['encrypt'] ?? true)
+                    // Verify the server certificate unless explicitly told not
+                    // to (self-signed dev servers only).
+                    ? ';Encrypt=1;TrustServerCertificate=' . (($this->config['trust_server_certificate'] ?? false) ? '1' : '0')
+                    : '',
             ),
             'sqlite' => 'sqlite:' . ($this->config['database'] ?? ':memory:'),
             default => throw new \RuntimeException("Provide a 'dsn' for driver [{$this->driver()}]."),

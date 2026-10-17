@@ -7,7 +7,9 @@ namespace bapersbw\Testing;
 use bapersbw\Application;
 use bapersbw\Auth\Identity;
 use bapersbw\Auth\Session;
-use bapersbw\Auth\SessionGuard;
+use bapersbw\Auth\TokenStore;
+use bapersbw\Database\Connection;
+use bapersbw\Database\Migrator;
 use bapersbw\Http\Request;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -17,10 +19,13 @@ use Psr\Log\NullLogger;
  * client. Each webservice is a self-contained API, so a test can boot with just
  * the modules it needs.
  *
+ * With an in-memory sqlite database (as tests/support.php configures), the
+ * module migrations are applied on boot, so DB-backed features — OAuth tokens,
+ * throttling — work as in production.
+ *
  *   $client = TestClient::create();
- *   $client->get('/users/5/show')->assertOk()->assertJsonContains(['id' => 5]);
- *   $client->actingAs(new Identity('alice', roles: ['admin']))->get('/protected');
- *   $client->withToken('dev-token')->get('/users');
+ *   $client->actingAs(new Identity('alice', roles: ['admin']))->get('/users/5/show');
+ *   $client->withToken($accessToken)->get('/users');
  */
 final class TestClient
 {
@@ -44,17 +49,29 @@ final class TestClient
         $modules ??= require $root . '/config/modules.php';
 
         $session = new Session(native: false);
+        $app = new Application($config, $modules, $session, $logger ?? new NullLogger());
 
-        return new self(new Application($config, $modules, $session, $logger ?? new NullLogger()), $session);
+        $database = (array) ($config['database'] ?? []);
+        if (($database['driver'] ?? '') === 'sqlite' && ($database['database'] ?? '') === ':memory:') {
+            (new Migrator($app->container->get(Connection::class)))->migrate(Migrator::discover($modules));
+        }
+
+        return new self($app, $session);
     }
 
-    /** Seed an authenticated session identity, bypassing the login flow. */
+    /**
+     * Act as $identity: issue a real bearer token for it (the API accepts
+     * nothing else) and send it on subsequent requests. Needs the database.
+     */
     public function actingAs(Identity $identity): self
     {
-        $this->session->start();
-        $this->app->container->get(SessionGuard::class)->login($identity);
+        $store = $this->app->container->get(TokenStore::class);
+        $redirectUri = 'https://test.invalid/callback';
+        $client = $store->createClient('TestClient', [$redirectUri]);
+        $code = $store->createAuthCode($client['client_id'], $redirectUri, $identity, null, null);
+        $tokens = $store->redeemAuthCode($code, $client['client_id'], $redirectUri, null);
 
-        return $this;
+        return $this->withToken((string) ($tokens['access_token'] ?? ''));
     }
 
     /** Send a bearer token on subsequent requests (inward/OAuth2 path). */

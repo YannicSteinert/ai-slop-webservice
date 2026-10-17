@@ -14,7 +14,7 @@ use JsonSerializable;
  *   - "client" — a calling service, authenticated inward via OAuth2 (token).
  *
  * It is a plain value object so it can be stored in the session (via
- * {@see toArray()}) or returned as JSON.
+ * {@see toArray()}) or returned as JSON (a reduced view, see jsonSerialize()).
  */
 final class Identity implements JsonSerializable
 {
@@ -87,9 +87,21 @@ final class Identity implements JsonSerializable
         );
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * The JSON form is what callers see (whoami, the login response), so it
+     * leaves out the raw directory attributes (DN, mail, group DNs, …): data
+     * minimisation, BSI CON.10.A7. Storage uses {@see toArray()}.
+     *
+     * @return array<string, mixed>
+     */
     public function jsonSerialize(): array
     {
-        return $this->toArray();
+        return [
+            'id' => $this->id,
+            'type' => $this->type,
+            'display_name' => $this->displayName,
+            'roles' => $this->roles,
+            'provider' => $this->provider,
+        ];
     }
 }

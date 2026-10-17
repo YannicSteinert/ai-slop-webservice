@@ -28,6 +28,7 @@ final class AuthManager
     public function __construct(
         private readonly array $config,
         ?SecurityLogger $logger = null,
+        private readonly ?Session $session = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -55,7 +56,7 @@ final class AuthManager
 
         return match ($name) {
             'ldap' => new LdapLoginProvider($config, $this->logger),
-            'saml' => new SamlLoginProvider($config),
+            'saml' => new SamlLoginProvider($config, $this->session, $this->logger),
             default => throw new HttpException(404, "Unknown login provider [$name]."),
         };
     }

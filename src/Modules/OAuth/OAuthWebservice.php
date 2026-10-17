@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace bapersbw\Modules\OAuth;
 
+use bapersbw\Attributes\AllowAnonymous;
 use bapersbw\Attributes\Route;
 use bapersbw\Auth\Identity;
+use bapersbw\Auth\RateLimiter;
+use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenStore;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
@@ -25,15 +28,24 @@ use Psr\Log\NullLogger;
  *                             grant_type=refresh_token
  *
  * Client authentication on /token accepts HTTP Basic (client_id:client_secret)
- * or the same pair in the body. The authorization-code flow also enforces PKCE
- * when the client sent a code_challenge.
+ * or the same pair in the body. PKCE is mandatory for public clients and, when
+ * used, must be S256 ("plain" is refused).
+ *
+ * Both endpoints are reachable anonymously — they authenticate the user (via
+ * the session) and the client themselves. Failed client authentications and
+ * grants are throttled per client and per address (BSI APP.3.1.A1/A7).
  */
+#[AllowAnonymous]
 final class OAuthWebservice extends Webservice
 {
+    private const THROTTLE = 'token';
+
     private readonly LoggerInterface $logger;
 
     public function __construct(
         private readonly TokenStore $tokens,
+        private readonly RateLimiter $limiter,
+        private readonly SessionGuard $session,
         ?SecurityLogger $logger = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
@@ -60,6 +72,16 @@ final class OAuthWebservice extends Webservice
         }
 
         $codeChallenge = $this->nullIfEmpty($this->request->query('code_challenge'));
+        $codeChallengeMethod = $this->nullIfEmpty($this->request->query('code_challenge_method')) ?? 'plain';
+
+        // "plain" exposes the verifier to anyone who sees the authorize URL.
+        if ($codeChallenge !== null && $codeChallengeMethod !== 'S256') {
+            return $this->redirect($this->appendQuery($redirectUri, [
+                'error' => 'invalid_request',
+                'error_description' => 'code_challenge_method must be S256',
+                'state' => $state,
+            ]));
+        }
 
         // Public clients (SPAs) have no secret, so PKCE is their only protection:
         // require a code_challenge up front rather than issuing a bypassable code.
@@ -71,8 +93,8 @@ final class OAuthWebservice extends Webservice
             ]));
         }
 
-        // Require a logged-in human (established by SAML/LDAP → session).
-        $identity = $this->request->attribute('identity');
+        // Require a logged-in human (established by SAML/LDAP → login session).
+        $identity = $this->session->user();
         if (!$identity instanceof Identity || $identity->type !== Identity::TYPE_USER) {
             // Build URLs under the app's mount path so the browser stays in this app.
             $returnTo = $this->request->url('/oauth/authorize') . '?' . http_build_query($this->request->query);
@@ -85,7 +107,7 @@ final class OAuthWebservice extends Webservice
             $redirectUri,
             $identity,
             $codeChallenge,
-            $this->nullIfEmpty($this->request->query('code_challenge_method')),
+            $codeChallenge !== null ? 'S256' : null,
         );
 
         $this->logger->info('OAuth code issued for client {client}', [
@@ -103,6 +125,31 @@ final class OAuthWebservice extends Webservice
         [$clientId, $secret] = $this->clientCredentials();
         $grant = (string) $this->request->input('grant_type', '');
 
+        $keys = array_filter(['client' => $clientId, 'ip' => $this->request->clientIp]);
+        $retryAfter = $this->limiter->availableIn(self::THROTTLE, $keys);
+        if ($retryAfter > 0) {
+            $this->logger->warning('OAuth token endpoint locked for {client}', [
+                'request_id' => $this->request->attribute('request_id'),
+                'client' => $clientId,
+                'ip' => $this->request->clientIp,
+                'retry_after' => $retryAfter,
+            ]);
+
+            return $this->json(['error' => 'slow_down'], 429)->withHeader('Retry-After', (string) $retryAfter);
+        }
+
+        $response = $this->issue($clientId, $secret, $grant);
+
+        // Count failed client authentications and rejected grants.
+        if ($response->getStatus() === 401 || str_contains($response->getBody(), '"invalid_grant"')) {
+            $this->limiter->hit(self::THROTTLE, $keys);
+        }
+
+        return $response;
+    }
+
+    private function issue(string $clientId, string $secret, string $grant): Response
+    {
         if ($clientId === '' || !$this->tokens->clientExists($clientId)) {
             return $this->invalidClient($clientId);
         }

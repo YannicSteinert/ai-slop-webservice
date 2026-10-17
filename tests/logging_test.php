@@ -32,23 +32,21 @@ function capturing_logger(): object
 
 test('every handled request is logged at info', function (): void {
     $logger = capturing_logger();
-    TestClient::create(logger: $logger)->get('/users');
+    TestClient::create(test_config(), logger: $logger)->get('/users');
 
     assert_true($logger->has('info', 'Request handled'), 'expected a "Request handled" info record');
 });
 
 test('a failed login is logged as a warning', function (): void {
     $logger = capturing_logger();
-    TestClient::create(logger: $logger)
-        ->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'wrong']);
+    ldap_login(TestClient::create(test_config(), logger: $logger), 'devuser', 'wrong');
 
     assert_true($logger->has('warning', 'Login failed'), 'expected a "Login failed" warning record');
 });
 
 test('a successful login is logged at info', function (): void {
     $logger = capturing_logger();
-    TestClient::create(logger: $logger)
-        ->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'secret']);
+    ldap_login(TestClient::create(test_config(), logger: $logger));
 
     assert_true($logger->has('info', 'Login succeeded'), 'expected a "Login succeeded" info record');
 });
@@ -56,7 +54,7 @@ test('a successful login is logged at info', function (): void {
 test('an authorization denial is logged as a warning', function (): void {
     // Lock a throwaway route behind a policy that always denies, then hit it.
     $logger = capturing_logger();
-    $client = TestClient::create(logger: $logger);
+    $client = TestClient::create(test_config(), logger: $logger);
 
     // The built-in "authenticated" policy denies anonymous requests; whoami
     // itself returns 401 via the guard, but exercising a denied policy needs a

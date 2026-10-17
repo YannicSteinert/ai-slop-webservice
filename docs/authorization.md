@@ -1,16 +1,37 @@
 # Authorization & Policies
 
-Authorization is **declarative and opt-in**. A route is unguarded unless it
-carries an `#[Authorize]` attribute. The Kernel enforces those attributes by
-asking the [`Gate`](../src/Policy/Gate.php) to evaluate each named policy before
-the handler runs; a denial becomes `HttpException(403)`.
+Authorization is **declarative and deny-by-default** (BSI CON.10.A2). The
+Kernel asks the [`Gate`](../src/Policy/Gate.php) to evaluate each `#[Authorize]`
+policy on a route before the handler runs. A denial becomes **401** when no one
+is signed in, and **403 "Forbidden."** otherwise. The response doesn't name the
+failed policy; the security log does.
 
 ```
 #[Authorize('name')] on a route  ──►  Kernel  ──►  Gate::allows('name', request, args)  ──►  bool
                                                             │ false
                                                             ▼
-                                                      403 Forbidden
+                                              401 (anonymous) / 403 Forbidden
 ```
+
+A route **without** any `#[Authorize]` still requires an authenticated identity:
+the Kernel applies `authenticated` for you. To make a route public, opt out
+explicitly with `#[AllowAnonymous]`, on the method or on the class. Only the
+login flow and the OAuth endpoints do this, and they check the caller themselves:
+
+```php
+use bapersbw\Attributes\AllowAnonymous;
+
+#[AllowAnonymous]
+#[Route('GET', '/health')]
+public function health(): Response { ... }
+```
+
+Roles are re-read on every request (from the org tree via the user's
+`posting_id`), so a policy always sees the current roles, not the ones from login.
+
+For objects addressed by id (`/orders/{id}`), checking the role isn't enough:
+write a policy that checks the caller may access *that* object (see
+`products.owns` below). BSI asks for access control on object references, too.
 
 ## The `#[Authorize]` attribute
 
@@ -109,10 +130,10 @@ argument is treated as a required *role*.
 
 - Policies run **after** identity resolution, so `request->attribute('identity')`
   is populated (or null) by the time a policy runs.
-- A denied `authenticated` check returns **403**, not 401. If you want "please
-  log in" semantics (401) for an anonymous caller, throw
-  `HttpException(401)` from the handler/guard instead — see how
-  `LoginWebservice::whoami()` does it.
+- A denied policy returns **401** for an anonymous caller and **403** for a
+  signed-in one.
+- The identity comes from the bearer token only; the login session cookie is
+  never consulted, so there's nothing to forge cross-site (no CSRF tokens needed).
 - Enforcement lives in the Kernel's `enforcePolicies()`; policy *logic* lives in
   your policy classes. Keep policies free of side effects — they answer a
   yes/no question.

@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace bapersbw;
 
+use bapersbw\Auth\ArrayRateLimitStore;
 use bapersbw\Auth\AuthManager;
+use bapersbw\Auth\DatabaseRateLimitStore;
+use bapersbw\Auth\Identity;
+use bapersbw\Auth\RateLimiter;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenGuard;
@@ -15,6 +19,7 @@ use bapersbw\Http\Request;
 use bapersbw\Http\Response;
 use bapersbw\Logging\LoggerFactory;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\Modules\Users\UsersRepository;
 use bapersbw\Policy\AuthenticatedPolicy;
 use bapersbw\Policy\Gate;
 use bapersbw\Routing\Router;
@@ -62,8 +67,23 @@ final class Application
         // Lazy: the database only connects when a repository first uses it.
         $container->bind(Connection::class, static fn () => new Connection((array) ($config['database'] ?? [])));
 
-        $session ??= new Session(true, (array) ($config['session'] ?? []));
-        $sessionGuard = new SessionGuard($session);
+        $sessionConfig = (array) ($config['session'] ?? []);
+        $session ??= new Session(true, $sessionConfig);
+        $sessionGuard = new SessionGuard(
+            $session,
+            (int) ($sessionConfig['idle_timeout'] ?? 1800),
+            (int) ($sessionConfig['absolute_timeout'] ?? 28800),
+        );
+
+        // Failed-login / failed-client-auth throttling. 'database' shares the
+        // counters across processes and servers; 'memory' is for tests.
+        $throttle = (array) ($config['security']['throttle'] ?? []);
+        $limiter = new RateLimiter(
+            ($throttle['store'] ?? 'database') === 'memory'
+                ? new ArrayRateLimitStore()
+                : new DatabaseRateLimitStore($container->get(Connection::class)),
+            (array) ($throttle['limits'] ?? []),
+        );
 
         // Inward OAuth2: DB-backed, short-lived tokens. The Connection is lazy,
         // so the token store only hits the database when a bearer token is used.
@@ -78,8 +98,22 @@ final class Application
 
         // Bound so autowired webservices receive them (e.g. the OAuth and Login modules).
         $container->instance(TokenStore::class, $tokenStore);
-        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger));
+        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger, $session));
         $container->instance(SessionGuard::class, $sessionGuard);
+        $container->instance(RateLimiter::class, $limiter);
+
+        // Roles are re-read on every request (BSI CON.10.A2): a user's roles
+        // come from the org tree via their posting, so a withdrawn role takes
+        // effect at once instead of when the session/token expires. Identities
+        // without a posting (clients, dev users) keep the roles they carry.
+        $roleResolver = static function (Identity $identity) use ($container): ?array {
+            $postingId = $identity->attribute('posting_id');
+            if ($identity->type !== Identity::TYPE_USER || !is_string($postingId) || $postingId === '') {
+                return null;
+            }
+
+            return $container->get(UsersRepository::class)->rolesForPosting($postingId);
+        };
 
         $this->gate = new Gate();
         $this->gate->register('authenticated', new AuthenticatedPolicy());
@@ -89,11 +123,11 @@ final class Application
             container: $container,
             logger: $logger,
             session: $session,
-            sessionGuard: $sessionGuard,
             tokenGuard: $tokenGuard,
             gate: $this->gate,
             config: $config,
             securityLogger: $securityLogger,
+            roleResolver: $roleResolver,
         );
     }
 

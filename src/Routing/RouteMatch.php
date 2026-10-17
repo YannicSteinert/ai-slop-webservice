@@ -8,7 +8,8 @@ use bapersbw\Attributes\Authorize;
 
 /**
  * The result of routing a request: the handler to invoke, the path parameters
- * extracted for it, and the policies guarding it.
+ * extracted for it, the policies guarding it, and whether it opted out of the
+ * default authentication requirement.
  */
 final class RouteMatch
 {
@@ -22,6 +23,7 @@ final class RouteMatch
         public readonly string $handlerMethod,
         public readonly array $parameters,
         public readonly array $policies,
+        public readonly bool $anonymous = false,
     ) {
     }
 }

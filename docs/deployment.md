@@ -12,7 +12,21 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
 - [ ] **`ext-pdo_sqlsrv`** loaded (plus Microsoft's ODBC driver at the OS level —
       the usual MSSQL-on-PHP requirement). Check: `php -m | grep sqlsrv`.
 - [ ] Document root points at **`public/`**; route non-file requests to
-      `public/index.php`.
+      `public/index.php`. **Nothing outside `public/` may be reachable** (BSI
+      CON.10.A7 / APP.3.1.A14): after deploying, check that
+      `https://<you>/<mount>/composer.json`, `…/.git/HEAD`, `…/storage/logs/`
+      and `…/config/config.php` return 403/404. If the server has to serve the
+      project's parent folder (sub-path deployments like `/foo/ws/public/`),
+      the root `web.config` (IIS) / `.htaccess` (Apache) block those paths.
+      Keep them deployed.
+- [ ] **HTTPS only**, TLS configured according to BSI TR-02102 (TLS 1.2+, no
+      legacy ciphers); redirect HTTP → HTTPS at the server. The app sends
+      HSTS on HTTPS requests. Behind a TLS-terminating proxy, have the proxy
+      set `HTTPS=on` for PHP so the app sees the request as secure.
+- [ ] Request size limit at the server (IIS `maxAllowedContentLength`,
+      Apache `LimitRequestBody`).
+- [ ] `tools/_debug.php` is **not** in `public/` (copy it there only while
+      diagnosing, then delete the copy).
       - IIS: the included `public/web.config` handles it (install the **URL
         Rewrite** module).
       - Apache: the included `public/.htaccess` handles it.
@@ -41,26 +55,32 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
 - [ ] **`auth.ldap`** → real `host` / `dn_format` (and `base_dn`, `start_tls` as
       needed).
 
-## 3. Flip the dev defaults ⚠️
+## 3. Hardened defaults — don't weaken them ⚠️
 
-These ship as development-friendly values and **must** change for production:
+`config/config.php` ships the **production** values (BSI CON.10 / APP.3.1, see
+[security.md](security.md)). Development relaxes them in the git-ignored
+`config.local.php`, which must never reach the server.
 
-| Key | Ship value | Production value |
+| Key | Baseline (production) | Why |
 |---|---|---|
-| `debug` | `true` (leaks exception traces in 500s) | **`false`** |
-| `auth.ldap.fake` | `true` — enables login `devuser` / `secret` | **`false`** |
-| `session.secure` | `false` | **`true`** (behind HTTPS) |
-| `auth.default` | `ldap` | `saml` (your primary provider) |
-| `auth.enabled` | `['ldap', 'saml']` | drop providers you don't use |
-| `logging.level` | `debug` | `info` or `warning` |
-| `cors.allowed_origins` | `['http://localhost:5173']` | your real front-end origin(s), or drop CORS if same-origin |
-
-> Leaving `auth.ldap.fake => true` in production means the hard-coded
-> `devuser` / `secret` account can log in. Turn it off.
+| `debug` | `false` | 5xx responses would otherwise reveal internals (A10) |
+| `auth.ldap.fake` | `false`, no `users` | the dev account `devuser`/`secret` must not exist |
+| `auth.default` / `enabled` | `saml` / `['saml']` | MFA at the IdP (A16). Add `ldap` only as a deliberate fallback |
+| `auth.ldap.host` | `ldaps://…` | plain `ldap://` without `start_tls` is refused |
+| `auth.saml.allow_unsolicited` | `false` | IdP-initiated responses look like login CSRF |
+| `session.secure` | `true` | cookie only over HTTPS (A14) |
+| `session.idle_timeout` / `absolute_timeout` | 1800 / 28800 s | session timeouts (A3). Adjust to your policy, but don't remove them |
+| `security.throttle` | 5/20 per 15 min (login), 10/30 per 5 min (token) | failed-login limits (A1/A6) |
+| `database.username` | your app login | least privilege, never `sa` (APP.3.1.A11) |
+| `database.trust_server_certificate` | `false` | verify the DB server's TLS certificate |
+| `logging.level` | `info` | `debug` logs directory attributes (personal data) |
+| `cors.allowed_origins` | `[]` | add only your real front-end origin(s) |
+| `cors.allow_credentials` | `false` | the API uses bearer tokens, so cookies are never needed cross-origin |
 
 ## 4. Database setup
 
-- [ ] Run migrations (creates `oauth_tokens`, `oauth_clients`, `users`):
+- [ ] Run migrations (creates `oauth_tokens`, `oauth_clients`, `users`, and
+      `auth_throttle` for login lockout. Without it, login fails):
       ```bash
       php bin/console migrate
       php bin/console migrate:status   # verify all applied
@@ -69,14 +89,18 @@ These ship as development-friendly values and **must** change for production:
       ```bash
       php bin/console oauth:client:create "Onboarding App"
       ```
-- [ ] Schedule token cleanup (MSSQL also self-purges via a trigger, but a cron is
-      good hygiene): `php bin/console oauth:purge`.
+- [ ] Schedule cleanup of expired tokens and throttle counters (MSSQL also
+      self-purges tokens via a trigger, but a cron is good hygiene):
+      `php bin/console oauth:purge`.
+- [ ] The DB login has only the rights it needs (read/write on the app's
+      tables, plus `CREATE TABLE` only while migrating).
 
 ## 5. Smoke test after deploy
 
 ```bash
 curl -i https://<you>/login                 # 200 (LDAP form) or 302 (SAML redirect)
-curl -i https://<you>/users/1/show           # 200 JSON
+curl -i https://<you>/users/1/show           # 401: routes are deny-by-default
+curl -sI https://<you>/login/whoami | grep -iE 'strict-transport|content-security|x-content-type'   # security headers present
 # inward:
 curl -X POST https://<you>/oauth/token \
      -d 'grant_type=client_credentials&client_id=<id>&client_secret=<secret>'   # 200 + access_token
@@ -88,6 +112,20 @@ to `application-YYYY-MM-DD.log`, logins/auth failures go to
 `security-YYYY-MM-DD.log`, and any `error` (with stack trace) also lands in
 `error-YYYY-MM-DD.log`. Files rotate daily and keep `logging.max_files` days.
 
+## 6. Operations (BSI process requirements)
+
+These can't be done in code:
+
+- [ ] **Penetration test / review** before go-live and regularly afterwards;
+      results go to the ISB (APP.3.1.A22).
+- [ ] **Patch management** (OPS.1.1.3): keep PHP and the libraries current;
+      run `composer audit` regularly / in CI.
+- [ ] **MFA** enforced at the SAML IdP (CON.10.A16).
+- [ ] **Network**: only the app server may reach MSSQL and LDAP (APP.3.1.A11);
+      consider a WAF for high protection needs (APP.3.1.A20).
+- [ ] **Monitoring**: watch `security-*.log` for lockouts (`Login locked out`,
+      `OAuth token endpoint locked`) and policy denials.
+
 ## Notes
 
 - **Secrets** currently live in `config/config.php` as plaintext. For a hardened
@@ -96,5 +134,5 @@ to `application-YYYY-MM-DD.log`, logins/auth failures go to
 - **`UsersWebservice`** returns hard-coded demo data — it is the example module,
   not wired to the `users` table. Replace it with real logic (and inject
   `UsersRepository`) before relying on it.
-- **Sessions** keep SAML/LDAP logins alive for the session lifetime
-  (`session.lifetime`); there is no separate remember-me layer.
+- **Sessions** end after `session.idle_timeout` without activity and at the
+  latest `session.absolute_timeout` after login; there is no remember-me layer.

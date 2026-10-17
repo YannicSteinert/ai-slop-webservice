@@ -8,24 +8,34 @@ declare(strict_types=1);
  * they are deep-merged over `config/config.php`, so everything you omit keeps
  * its baseline value.
  *
- * This example is for a machine with NO MSSQL, NO real LDAP and NO SAML/SSO:
- * it points the database at a local sqlite file and relies on the baseline's
- * `fake` LDAP login (devuser / secret). SAML is simply left unconfigured —
- * don't use the `saml` provider locally.
+ * The baseline is the hardened production configuration. This example relaxes
+ * it for a machine with NO MSSQL, NO real LDAP, NO SAML/SSO and NO HTTPS:
+ * a sqlite file database and a fake LDAP login (devuser / secret).
+ *
+ * NEVER copy this file (or a config.local.php) onto a production server.
  */
 return [
+    'debug' => true,
+
     // sqlite instead of MSSQL — needs ext-pdo_sqlite (bundled with most PHP
     // builds). The file is created on first migration; keep it out of git.
+    // Run `php bin/console migrate` once: login throttling needs its table.
     'database' => [
         'driver' => 'sqlite',
         'database' => dirname(__DIR__) . '/storage/dev.sqlite',
     ],
 
-    // LDAP stays in fake mode locally (this is already the baseline default,
-    // shown here for clarity). Log in with devuser / secret. Add more users as
-    // needed — this whole `users` map REPLACES the baseline one.
+    // Plain-HTTP dev server: the cookie can't be HTTPS-only.
+    'session' => [
+        'secure' => false,
+    ],
+
+    // Fake LDAP: log in with devuser / secret. Add more users as needed — this
+    // whole `users` map REPLACES the baseline one. Passwords may also be
+    // password_hash() values.
     'auth' => [
         'default' => 'ldap',
+        'enabled' => ['ldap'],
         'ldap' => [
             'fake' => true,
             'users' => [
@@ -44,6 +54,9 @@ return [
         'allowed_origins' => ['http://localhost:5173'],
     ],
 
+    'logging' => [
+        'level' => 'debug',
+    ],
+
     // 'base_path' => '',   // app is at the server root locally
-    // 'debug' => true,     // baseline is already true
 ];

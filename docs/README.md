@@ -19,7 +19,8 @@ it walks through building a new module end to end.
 8. [Migrations](migrations.md) — module-owned schema changes + the console
 9. [Logging](logging.md) — PSR-3 logging and where it happens
 10. [Testing](testing.md) — the `TestClient` and the test runner
-11. [Deployment](deployment.md) — production checklist (config, migrations, dev defaults to flip)
+11. [Deployment](deployment.md) — production checklist (config, migrations, web root)
+12. [Security & BSI](security.md) — how the BSI IT-Grundschutz requirements (CON.10, APP.3.1) are met
 
 ## The 60-second mental model
 
@@ -27,12 +28,11 @@ A request flows through one object, the **Kernel**:
 
 ```
 Request → Kernel
-   1. start the session
-   2. resolve the identity   (OAuth2 token, else session)
-   3. route                  (module → attribute route)
-   4. enforce policies        (#[Authorize] via the Gate)
-   5. invoke the handler      (bind args from the path + container)
-   6. return a Response       (with logging around the whole thing)
+   1. resolve the identity   (bearer token only; roles re-read)
+   2. route                  (module → attribute route)
+   3. enforce policies        (#[Authorize] via the Gate; none = must be authenticated)
+   4. invoke the handler      (bind args from the path + container)
+   5. return a Response       (security headers, logging around the whole thing)
 ```
 
 The URL is read as `/{module}/{...rest}`. The first segment picks a **module**

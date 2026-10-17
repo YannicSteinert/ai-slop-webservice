@@ -64,14 +64,17 @@ Each call returns a [`TestResponse`](../src/Testing/TestResponse.php).
 
 ### Session continuity
 
-One `TestClient` keeps a single in-memory session across requests, so login
-flows carry over:
+One `TestClient` keeps a single in-memory session across requests, so the
+login handshake carries over. The API itself only accepts bearer tokens, and
+`actingAs()` issues a real one (the in-memory database is migrated on boot):
 
 ```php
-$client = client();
-$client->post('/login/ldap/callback', ['username' => 'devuser', 'password' => 'secret'])
-       ->assertOk();
-$client->get('/login/whoami')->assertOk();   // same session → still signed in
+$client = client();                          // test_config(): fake LDAP, in-memory sqlite
+ldap_login($client)->assertOk();             // POSTs the login form → login session
+$client->get('/users')->assertStatus(401);   // a session is not an API credential
+
+client()->actingAs(new Identity('alice'))    // real bearer token for alice
+    ->get('/users')->assertOk();
 ```
 
 ### Shortcuts for authenticated requests

@@ -3,15 +3,17 @@
 declare(strict_types=1);
 
 /**
- * Standalone diagnostics — open this file directly in the browser:
+ * Standalone deploy diagnostics. It is kept OUT of the web root on purpose
+ * (BSI APP.3.1.A12: no unneeded functions reachable): to use it, copy it into
+ * public/ temporarily, open it directly in the browser
  *   https://…/11790617/ws/public/_debug.php
+ * and delete the copy again straight afterwards.
  *
  * It bypasses routing (so no rewrite/redirect is involved) and reports the
  * things that usually break a deploy: the sqlsrv driver, database
  * connectivity, log-dir writability, and how the base path resolves.
  *
  * It only runs when config 'debug' => true, and never prints the DB password.
- * Delete it (or keep debug off) in production.
  */
 
 require dirname(__DIR__) . '/vendor/autoload.php';

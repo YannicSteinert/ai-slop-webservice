@@ -21,6 +21,8 @@ final class Request
      * @param array<string, string> $headers    Normalised (lower-cased) headers.
      * @param string                $basePath   Mount path stripped from `path` (for building URLs back).
      * @param array<string, mixed>  $attributes Request-scoped state bag.
+     * @param string                $clientIp   The peer address (REMOTE_ADDR), used for throttling.
+     * @param bool                  $secure     Whether the request arrived over HTTPS.
      */
     public function __construct(
         public readonly string $method,
@@ -30,6 +32,8 @@ final class Request
         public readonly array $headers = [],
         public readonly string $basePath = '',
         private array $attributes = [],
+        public readonly string $clientIp = '',
+        public readonly bool $secure = false,
     ) {
     }
 
@@ -50,7 +54,21 @@ final class Request
             body: self::parseBody(),
             headers: self::parseHeaders(),
             basePath: $base,
+            clientIp: (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+            secure: self::isHttps(),
         );
+    }
+
+    /**
+     * HTTPS as seen by PHP. Behind a TLS-terminating proxy, have the proxy set
+     * HTTPS=on for the backend rather than trusting a client-supplied
+     * X-Forwarded-Proto header.
+     */
+    private static function isHttps(): bool
+    {
+        $https = strtolower((string) ($_SERVER['HTTPS'] ?? ''));
+
+        return ($https !== '' && $https !== 'off') || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
     }
 
     /**

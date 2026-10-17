@@ -42,9 +42,15 @@ script directly: `…/foo/ws/public/index.php/users/5/show`.
 Try it:
 
 ```bash
-curl http://127.0.0.1:8080/users
-curl http://127.0.0.1:8080/users/5/show
+curl http://127.0.0.1:8080/login/whoami   # 401: not signed in
+curl http://127.0.0.1:8080/users          # 401: every route needs a bearer token unless #[AllowAnonymous]
 ```
+
+Get a token with a client: `php bin/console oauth:client:create "Dev"` and then
+`POST /oauth/token` with `grant_type=client_credentials` (see
+[authentication.md](authentication.md)). Human users log in (dev: `devuser` /
+`secret`, from `config.local.php`) as part of the `/oauth/authorize` flow. Run
+`php bin/console migrate` once first: tokens and login lockout need their tables.
 
 ## Local development without MSSQL / LDAP / SSO
 

@@ -9,6 +9,7 @@ declare(strict_types=1);
  */
 
 use bapersbw\Testing\TestClient;
+use bapersbw\Testing\TestResponse;
 
 /** @var list<array{name: string, fn: callable}> */
 $GLOBALS['__tests'] = $GLOBALS['__tests'] ?? [];
@@ -18,9 +19,47 @@ function test(string $name, callable $fn): void
     $GLOBALS['__tests'][] = ['name' => $name, 'fn' => $fn];
 }
 
+/**
+ * The production baseline relaxed just enough to run in-process: a fake LDAP
+ * user (devuser / secret), in-memory throttling, no HTTPS-only cookie. Tests
+ * never depend on a developer's config.local.php for these.
+ *
+ * @param array<string, mixed> $overrides deep-merged over the result
+ * @return array<string, mixed>
+ */
+function test_config(array $overrides = []): array
+{
+    $config = require dirname(__DIR__) . '/config/config.php';
+
+    $config['debug'] = false;
+    $config['database'] = ['driver' => 'sqlite', 'database' => ':memory:'];
+    $config['session']['secure'] = false;
+    $config['security']['throttle']['store'] = 'memory';
+    $config['cors']['allowed_origins'] = ['http://localhost:5173'];
+    $config['auth']['default'] = 'ldap';
+    $config['auth']['enabled'] = ['ldap', 'saml'];
+    $config['auth']['ldap']['fake'] = true;
+    $config['auth']['ldap']['users'] = [
+        'devuser' => [
+            'password' => 'secret',
+            'display_name' => 'Dev User',
+            'roles' => ['admin'],
+            'attributes' => ['email' => 'dev@example.test'],
+        ],
+    ];
+
+    return array_replace_recursive($config, $overrides);
+}
+
 function client(?array $config = null, ?array $modules = null): TestClient
 {
-    return TestClient::create($config, $modules);
+    return TestClient::create($config ?? test_config(), $modules);
+}
+
+/** POST the LDAP login form the way a browser would. */
+function ldap_login(TestClient $client, string $username = 'devuser', string $password = 'secret'): TestResponse
+{
+    return $client->post('/login/ldap/callback', ['username' => $username, 'password' => $password]);
 }
 
 function assert_true(bool $condition, string $message = 'Expected true'): void

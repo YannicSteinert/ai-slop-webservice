@@ -44,8 +44,7 @@ function oauth_connection(): Connection
 /** @return array{0: Application, 1: Session, 2: array{client_id:string,client_secret:string}} */
 function oauth_app(string $redirectUri = 'https://app.example/callback'): array
 {
-    $config = require dirname(__DIR__) . '/config/config.php';
-    $config['database'] = ['driver' => 'sqlite', 'database' => ':memory:'];
+    $config = test_config();
     $modules = require dirname(__DIR__) . '/config/modules.php';
 
     $session = new Session(native: false);

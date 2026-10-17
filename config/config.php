@@ -12,8 +12,9 @@ declare(strict_types=1);
  * merged over the values below. See `config/config.local.php.example`.
  */
 $config = [
-    // When true, 500 responses include the exception message and trace.
-    'debug' => true,
+    // When true, 500 responses include the exception message. Never in
+    // production (BSI CON.10.A10); enable it in config.local.php only.
+    'debug' => false,
 
     /**
      * The URL path the app is mounted under, stripped before routing. Leave ''
@@ -36,10 +37,10 @@ $config = [
      * Leave `allowed_headers` null to mirror whatever the preflight requests.
      */
     'cors' => [
-        'allowed_origins' => ['http://localhost:5173'],
+        'allowed_origins' => [], // e.g. ['https://app.example.com']
         'allowed_methods' => ['GET', 'POST', 'OPTIONS'],
         'allowed_headers' => null, // null = reflect Access-Control-Request-Headers
-        'allow_credentials' => true,
+        'allow_credentials' => false, // the API uses bearer tokens, not cookies
         'max_age' => 600,
     ],
 
@@ -54,7 +55,7 @@ $config = [
      */
     'logging' => [
         'dir' => dirname(__DIR__) . '/storage/logs',
-        'level' => 'debug',
+        'level' => 'info', // 'debug' logs directory attributes (personal data)
         'max_files' => 14,
     ],
 
@@ -64,58 +65,100 @@ $config = [
      * development, or provide an explicit 'dsn' for anything else.
      */
     'database' => [
-        'driver' => 'sqlite',
+        'driver' => 'sqlsrv',
         'host' => 'localhost',
         'port' => 1433,
-        'database' => dirname(__DIR__) . '/storage/dev.sqlite',
-        'username' => 'sa',
+        'database' => '',
+        // A dedicated least-privilege login (read/write on this app's tables),
+        // never 'sa' (BSI APP.3.1.A11).
+        'username' => '',
         'password' => '',
-        'encrypt' => true, // adds Encrypt + TrustServerCertificate for sqlsrv
+        'encrypt' => true, // TLS to the database server
+        // Only for a server whose certificate can't be validated (dev/self-
+        // signed). Leaving it false makes the driver verify the certificate.
+        'trust_server_certificate' => false,
     ],
 
     /**
      * Session storage (used by NativeSession in production).
+     *
+     * BSI CON.10.A3: sessions end on the server side after `idle_timeout`
+     * seconds without a request and `absolute_timeout` seconds after login,
+     * whatever the cookie says. The cookie is HTTPS-only, script-inaccessible
+     * and SameSite.
      */
     'session' => [
         'name' => 'BAPERSBWSESSID',
-        'lifetime' => 0,
+        'lifetime' => 0,             // cookie lives until the browser closes
         'path' => '/',
-        'secure' => false,     // set true behind HTTPS
+        'secure' => true,            // only false for plain-HTTP local dev
         'http_only' => true,
-        'same_site' => 'Lax',
+        'same_site' => 'Lax',        // Lax so the SAML/OAuth redirects keep the session
+        'idle_timeout' => 1800,      // 30 min
+        'absolute_timeout' => 28800, // 8 h
+    ],
+
+    /**
+     * Hardening.
+     *
+     * `throttle` limits failed authentications (BSI CON.10.A1/A6, APP.3.1.A1/A7):
+     * per scope ('login' = /login/{provider}/callback, 'token' = /oauth/token)
+     * and per key kind ('user' = account name, 'client' = OAuth client id,
+     * 'ip' = client address). After `max_attempts` failures within `decay`
+     * seconds the key is locked (429 + Retry-After) until the window ends.
+     * `store` is 'database' (table auth_throttle, needs `migrate`) or 'memory'
+     * (tests only — counters vanish with the process).
+     *
+     * `hsts_max_age` is sent as Strict-Transport-Security on HTTPS requests
+     * (0 disables it).
+     */
+    'security' => [
+        'hsts_max_age' => 31536000,
+        'throttle' => [
+            'store' => 'database',
+            'limits' => [
+                'login' => [
+                    'user' => ['max_attempts' => 5, 'decay' => 900],
+                    'ip' => ['max_attempts' => 20, 'decay' => 900],
+                ],
+                'token' => [
+                    'client' => ['max_attempts' => 10, 'decay' => 300],
+                    'ip' => ['max_attempts' => 30, 'decay' => 300],
+                ],
+            ],
+        ],
     ],
 
     /**
      * Outward (human) authentication.
      *
-     * `default` is the provider used by GET /login. LDAP is the development /
-     * fallback login; switch `default` to 'saml' in production. `enabled` gates
-     * which providers may be used at all.
+     * `default` is the provider used by GET /login: SAML in production, where
+     * the IdP also enforces MFA (BSI CON.10.A16). `enabled` gates which
+     * providers may be used at all — list LDAP only if it is really needed as
+     * a fallback.
      */
     'auth' => [
-        'default' => 'ldap',
-        'enabled' => ['ldap', 'saml'],
+        'default' => 'saml',
+        'enabled' => ['saml'],
 
         'ldap' => [
-            // Development/fallback mode: authenticate against the users below,
-            // no LDAP server required. Set 'fake' => false to use ext-ldap.
-            'fake' => true,
-            'users' => [
-                'devuser' => [
-                    'password' => 'secret',
-                    'display_name' => 'Dev User',
-                    'roles' => ['admin'],
-                    'attributes' => ['email' => 'dev@example.test'],
-                ],
-            ],
+            // Development mode: authenticate against `users` from config, no
+            // LDAP server. Only ever enable it in config.local.php.
+            'fake' => false,
+            'users' => [],
 
-            // Real LDAP settings (used when 'fake' => false):
-            'host' => 'ldap://ldap.example.com',
-            'port' => 389,
+            // Real LDAP. The connection must be encrypted: ldaps:// or StartTLS
+            // (plain ldap:// without StartTLS is refused).
+            'host' => 'ldaps://ldap.example.com',
+            'port' => 636,
+            'start_tls' => false, // true for ldap:// on 389
+            'timeout' => 5,
+            // Service account for the DN lookup; leave empty for anonymous bind.
+            'bind_dn' => '',
+            'bind_password' => '',
             'dn_format' => 'uid=%s,ou=people,dc=example,dc=com',
             'base_dn' => 'ou=people,dc=example,dc=com',
             'attributes' => ['cn', 'mail', 'memberOf'],
-            'start_tls' => false,
         ],
 
         'saml' => [
@@ -128,9 +171,19 @@ $config = [
 
             // Passed verbatim to the onelogin/php-saml toolkit. Fill in with
             // your SP and IdP details before enabling SAML in production.
+            // Accept IdP-initiated responses (no AuthnRequest from this session).
+            // Off: they can't be told apart from a planted login (login CSRF).
+            'allow_unsolicited' => false,
+
             'settings' => [
                 'strict' => true,
                 'debug' => false,
+                'security' => [
+                    'wantAssertionsSigned' => true,
+                    'rejectUnsolicitedResponsesWithInResponseTo' => true,
+                    // Pin MFA at the IdP if it advertises a context class, e.g.
+                    // 'requestedAuthnContext' => ['http://schemas.microsoft.com/claims/multipleauthn'],
+                ],
                 'sp' => [
                     'entityId' => 'https://service.example.com/login/saml/metadata',
                     'assertionConsumerService' => [

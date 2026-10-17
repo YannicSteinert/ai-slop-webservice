@@ -11,12 +11,13 @@ declare(strict_types=1);
  *   php bin/console migrate:status     show each migration and whether it ran
  *   php bin/console oauth:client:create "<name>" [redirect_uri ...]          register a confidential client
  *   php bin/console oauth:client:create:public "<name>" <redirect_uri ...>   register a public (PKCE, no secret) client
- *   php bin/console oauth:purge        delete expired OAuth tokens
+ *   php bin/console oauth:purge        delete expired OAuth tokens and throttle counters
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
  */
 
+use bapersbw\Auth\DatabaseRateLimitStore;
 use bapersbw\Auth\TokenStore;
 use bapersbw\Database\Connection;
 use bapersbw\Database\Migrator;
@@ -88,6 +89,9 @@ switch ($command) {
         // via a trigger). Clients/ttl are irrelevant to purging.
         $removed = (new TokenStore($connection))->purgeExpired();
         echo "Purged {$removed} expired token(s).\n";
+        // Also drop login/token throttle counters whose window has ended.
+        $throttled = (new DatabaseRateLimitStore($connection))->purgeExpired();
+        echo "Purged {$throttled} expired throttle entr" . ($throttled === 1 ? 'y' : 'ies') . ".\n";
         break;
 
     default:

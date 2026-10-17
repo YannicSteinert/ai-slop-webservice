@@ -138,7 +138,7 @@ final class TokenStore
                 $redirectUri,
                 json_encode($user->toArray()),
                 $codeChallenge,
-                $codeChallenge !== null ? ($codeChallengeMethod ?: 'plain') : null,
+                $codeChallenge !== null ? ($codeChallengeMethod ?: 'S256') : null,
                 time() + $this->codeTtl,
             ],
         );
@@ -282,13 +282,15 @@ final class TokenStore
             return false;
         }
 
-        if (($method ?? 'plain') === 'S256') {
-            $computed = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
-
-            return hash_equals($challenge, $computed);
+        // Only S256 is accepted; "plain" would let anyone who saw the
+        // authorize URL redeem the code.
+        if ($method !== 'S256') {
+            return false;
         }
 
-        return hash_equals($challenge, $verifier);
+        $computed = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+
+        return hash_equals($challenge, $computed);
     }
 
     private function hash(string $raw): string
