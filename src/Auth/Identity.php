@@ -40,6 +40,19 @@ final class Identity implements JsonSerializable
         return in_array($role, $this->roles, true);
     }
 
+    /** @param list<string> $roles */
+    public function withRoles(array $roles): self
+    {
+        return new self(
+            id: $this->id,
+            type: $this->type,
+            displayName: $this->displayName,
+            roles: $roles,
+            attributes: $this->attributes,
+            provider: $this->provider,
+        );
+    }
+
     /** First value of a (possibly multi-valued) attribute. */
     public function attribute(string $name, mixed $default = null): mixed
     {

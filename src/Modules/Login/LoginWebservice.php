@@ -11,6 +11,7 @@ use bapersbw\Attributes\Route;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\Modules\Users\UsersRepository;
 use bapersbw\Webservice;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -35,6 +36,7 @@ final class LoginWebservice extends Webservice
     public function __construct(
         private readonly AuthManager $auth,
         private readonly SessionGuard $guard,
+        private readonly UsersRepository $users,
         ?SecurityLogger $logger = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
@@ -86,6 +88,11 @@ final class LoginWebservice extends Webservice
             ]);
             throw $e;
         }
+
+        // Roles come from the database (org tree), keyed by the user's posting.
+        $postingId = $identity->attribute('posting_id');
+        $roles = is_string($postingId) && $postingId !== '' ? $this->users->rolesForPosting($postingId) : [];
+        $identity = $identity->withRoles($roles);
 
         $this->guard->login($identity);
         $this->logger->info('Login succeeded via {provider}', [
