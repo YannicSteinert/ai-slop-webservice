@@ -4,56 +4,85 @@ declare(strict_types=1);
 
 namespace bapersbw\Modules\Users;
 
+use bapersbw\Attributes\Authorize;
 use bapersbw\Attributes\Route;
+use bapersbw\Exceptions\HttpException;
+use bapersbw\Exceptions\ValidationException;
 use bapersbw\Http\Response;
+use bapersbw\Modules\Users\Policies\ViewUserPolicy;
+use bapersbw\Policy\ProvidesPolicies;
 use bapersbw\Webservice;
 
 /**
- * Example module. Mounted under "users" in config/modules.php, so every route
- * below is relative to /users.
+ * Reference module — copy its shape for new modules. Mounted under "users" in
+ * config/modules.php, so every route below is relative to /users.
  *
- *   GET    /users                      -> index()
- *   POST   /users                      -> store()
- *   GET    /users/{user_id}/show       -> show()
- *   GET    /users/{group_id}/members/{user_id} -> member()  (multiple params)
+ *   GET  /users        list users                 role users.admin
+ *   GET  /users/me     the caller's own record    any signed-in user
+ *   GET  /users/{id}   one user                   users.view (self or admin)
+ *   POST /users        create a user              role users.admin
  *
- * To guard a route later, add e.g. #[Authorize('users.view')] above the method
- * (or on the class) and register that policy on the Gate — nothing else changes.
+ * Each class has one job:
+ *   UsersWebservice   HTTP: read input, validate, call the repository, respond
+ *   UsersRepository   SQL, returning typed User entities
+ *   User              the data (readonly)
+ *   Policies/         who may do what, registered via policies() below
+ *   Migrations/       the schema
  */
-final class UsersWebservice extends Webservice
+final class UsersWebservice extends Webservice implements ProvidesPolicies
 {
-    #[Route('GET', '/')]
-    public function index(): Response
-    {
-        return $this->ok([
-            'users' => [
-                ['id' => 1, 'name' => 'Ada Lovelace'],
-                ['id' => 2, 'name' => 'Alan Turing'],
-            ],
-        ]);
+    public function __construct(
+        private readonly UsersRepository $users,
+    ) {
     }
 
+    public static function policies(): array
+    {
+        return ['users.view' => ViewUserPolicy::class];
+    }
+
+    /** @return list<User> */
+    #[Authorize('authenticated', 'user', 'users.admin')]
+    #[Route('GET', '/')]
+    public function index(): array
+    {
+        return $this->users->list();
+    }
+
+    #[Authorize('authenticated', 'user')]
+    #[Route('GET', '/me')]
+    public function me(): User
+    {
+        return $this->users->findByUsername((string) $this->identity()?->id)
+            ?? throw new HttpException(404, 'No user record for this account.');
+    }
+
+    #[Authorize('users.view')]
+    #[Route('GET', '/{id:\d+}')]
+    public function show(int $id): User
+    {
+        return $this->users->get($id) ?? throw new HttpException(404, 'User not found.');
+    }
+
+    #[Authorize('authenticated', 'user', 'users.admin')]
     #[Route('POST', '/')]
     public function store(): Response
     {
-        $name = (string) $this->request->input('name', '');
+        $username = trim((string) $this->request->input('username', ''));
+        $displayName = trim((string) $this->request->input('display_name', '')) ?: null;
+        $email = trim((string) $this->request->input('email', '')) ?: null;
 
-        return $this->created(['id' => 99, 'name' => $name]);
-    }
+        $errors = [];
+        if (preg_match('/^.{1,100}$/Du', $username) !== 1) { // 1–100 characters (UTF-8)
+            $errors['username'] = 'Required, at most 100 characters.';
+        } elseif ($this->users->findByUsername($username) !== null) {
+            $errors['username'] = 'Already taken.';
+        }
+        if ($email !== null && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            $errors['email'] = 'Not a valid e-mail address.';
+        }
+        ValidationException::throwIf($errors);
 
-    #[Route('GET', '/{user_id}/show')]
-    public function show(int $user_id): Response
-    {
-        return $this->ok(['id' => $user_id, 'name' => 'Ada Lovelace']);
-    }
-
-    /** Demonstrates multiple route parameters in one path. */
-    #[Route('GET', '/{group_id}/members/{user_id}')]
-    public function member(int $group_id, int $user_id): Response
-    {
-        return $this->ok([
-            'group_id' => $group_id,
-            'user_id' => $user_id,
-        ]);
+        return $this->created($this->users->add($username, $displayName, $email));
     }
 }

@@ -24,7 +24,7 @@ use Psr\Log\NullLogger;
  * throttling — work as in production.
  *
  *   $client = TestClient::create();
- *   $client->actingAs(new Identity('alice', roles: ['admin']))->get('/users/5/show');
+ *   $client->actingAs(new Identity('alice', roles: ['admin']))->get('/users/5');
  *   $client->withToken($accessToken)->get('/users');
  */
 final class TestClient
@@ -55,6 +55,15 @@ final class TestClient
         }
 
         return new self($app);
+    }
+
+    /**
+     * The booted application, e.g. to seed data through a repository:
+     *   $client->app()->container->get(UsersRepository::class)->add('alice');
+     */
+    public function app(): Application
+    {
+        return $this->app;
     }
 
     /**

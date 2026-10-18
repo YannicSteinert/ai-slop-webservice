@@ -44,6 +44,8 @@ function test_config(array $overrides = []): array
     $config['auth']['default'] = 'ldap';
     $config['auth']['enabled'] = ['ldap', 'saml'];
     $config['auth']['ldap']['fake'] = true;
+    // The fake users carry no posting; keep their configured roles.
+    $config['roles']['source'] = 'provider';
     $config['auth']['ldap']['users'] = [
         'devuser' => [
             'password' => 'secret',

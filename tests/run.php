@@ -9,6 +9,10 @@ declare(strict_types=1);
  * exits non-zero if any fail (so it slots into CI without extra tooling).
  */
 
+// Tests run against the committed baseline config only, never this machine's
+// config.local.php (see config/config.php).
+define('BAPERSBW_BASELINE_CONFIG', true);
+
 require dirname(__DIR__) . '/vendor/autoload.php';
 require __DIR__ . '/support.php';
 

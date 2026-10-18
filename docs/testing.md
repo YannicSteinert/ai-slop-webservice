@@ -7,7 +7,8 @@ test it in isolation.
 ## Running
 
 ```bash
-php tests/run.php
+composer test          # = php tests/run.php
+composer check         # lint + tests, what CI runs
 ```
 
 The runner ([`tests/run.php`](../tests/run.php)) loads every `tests/*_test.php`,
@@ -37,12 +38,17 @@ test('GET /products returns a list', function (): void {
 });
 ```
 
+Tests always run against the committed baseline config plus `test_config()`,
+never your `config.local.php`: the runner defines `BAPERSBW_BASELINE_CONFIG`,
+which makes `config/config.php` skip the overlay. A test that passes on your
+machine passes on everyone's, and in CI.
+
 Helpers available in every test:
 
 | Helper | Use |
 |---|---|
 | `client($config = null, $modules = null)` | a fresh `TestClient` on `test_config()` |
-| `test_config($overrides = [])` | the production config relaxed for tests: fake LDAP user `devuser`/`secret`, in-memory sqlite, no HTTPS-only cookie |
+| `test_config($overrides = [])` | the production config relaxed for tests: fake LDAP user `devuser`/`secret`, in-memory sqlite, no HTTPS-only cookie, `roles.source = provider` (identities keep the roles you give them) |
 | `test_app($overrides = [])` | `[$app, $session]`: a migrated `Application` to drive with raw `Request`s (e.g. to set `clientIp` or `secure`) |
 | `ldap_login($client, $user = 'devuser', $pass = 'secret')` | POST the LDAP login form |
 | `assert_true($cond, $msg = '')` | assert a boolean |
@@ -61,14 +67,30 @@ migrations applied, then lets you drive it:
 ```php
 $client = client()->actingAs(new Identity('alice'));
 
-$client->get('/users/5/show');
-$client->post('/users', ['name' => 'Grace Hopper']);
+$client->get('/users/5');
+$client->post('/users', ['username' => 'grace']);
 $client->put('/users/5', ['name' => 'Ada']);
 $client->delete('/users/5');
 $client->request('PATCH', '/users/5', body: [...], query: [...], headers: [...]);
 ```
 
 Each call returns a [`TestResponse`](../src/Testing/TestResponse.php).
+
+`$client->app()` is the booted `Application`, e.g. to seed data:
+
+```php
+$client = client();
+$client->app()->container->get(UsersRepository::class)->add('alice');
+```
+
+To test framework behaviour without depending on a real module, declare a
+small fixture webservice in the test file and mount it next to the real ones
+(see [`tests/routing_test.php`](../tests/routing_test.php)):
+
+```php
+$modules = (require dirname(__DIR__) . '/config/modules.php') + ['fixture' => MyFixtureWebservice::class];
+$client = TestClient::create(test_config(), $modules);
+```
 
 ### Authenticated requests
 

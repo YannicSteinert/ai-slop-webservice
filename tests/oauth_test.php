@@ -188,3 +188,87 @@ test('token endpoint rejects an unsupported grant type with 400', function (): v
     assert_same(400, $response->getStatus());
     assert_true(str_contains($response->getBody(), 'unsupported_grant_type'));
 });
+
+// ---- Replay detection (RFC 9700): token families ------------------------------
+
+/** A user login via authorization code: [store, client_id, first token pair]. */
+function family_login(): array
+{
+    [$app] = test_app();
+    $store = $app->container->get(TokenStore::class);
+    $client = $store->createPublicClient('SPA', ['https://spa.example/cb']);
+    $code = $store->createAuthCode($client['client_id'], 'https://spa.example/cb', new Identity('alice'), null, null);
+    $tokens = $store->redeemAuthCode($code, $client['client_id'], 'https://spa.example/cb', null);
+    assert_true(is_array($tokens), 'login works');
+
+    return [$store, $client['client_id'], $tokens, $code];
+}
+
+test('a reused refresh token revokes the whole token family', function (): void {
+    [$store, $clientId, $first] = family_login();
+
+    $second = $store->refresh($first['refresh_token'], $clientId);
+    assert_true(is_array($second), 'first refresh works');
+
+    // The old refresh token shows up again: someone kept a copy.
+    assert_same(null, $store->refresh($first['refresh_token'], $clientId));
+
+    assert_same(null, $store->validate($second['access_token']), 'current access token revoked');
+    assert_same(null, $store->refresh($second['refresh_token'], $clientId), 'current refresh token revoked');
+});
+
+test('a replayed authorization code revokes the tokens issued from it', function (): void {
+    [$store, $clientId, $tokens, $code] = family_login();
+
+    assert_same(null, $store->redeemAuthCode($code, $clientId, 'https://spa.example/cb', null));
+    assert_same(null, $store->validate($tokens['access_token']));
+});
+
+test('revoking a refresh token on logout ends its access tokens too', function (): void {
+    [$store, $clientId, $tokens] = family_login();
+
+    $store->revoke($tokens['refresh_token'], $clientId);
+
+    assert_same(null, $store->validate($tokens['access_token']));
+});
+
+test('separate logins are separate families', function (): void {
+    [$store, $clientId, $one] = family_login();
+    $code = $store->createAuthCode($clientId, 'https://spa.example/cb', new Identity('alice'), null, null);
+    $two = $store->redeemAuthCode($code, $clientId, 'https://spa.example/cb', null);
+
+    $store->revoke($one['refresh_token'], $clientId);
+
+    assert_true($store->validate($two['access_token']) !== null, 'the other login (e.g. another app) survives');
+});
+
+test('deleting a client revokes its tokens', function (): void {
+    [$store, $clientId, $tokens] = family_login();
+
+    assert_same(1, count(array_filter($store->listClients(), static fn ($c) => $c['client_id'] === $clientId && $c['public'])));
+    assert_true($store->deleteClient($clientId));
+    assert_same(null, $store->validate($tokens['access_token']));
+    assert_true(!$store->deleteClient($clientId), 'unknown the second time');
+});
+
+test('browser logout ends the login session and returns to a registered URI only', function (): void {
+    [$app, , $client] = oauth_app('https://app.example/callback');
+    $guard = $app->container->get(SessionGuard::class);
+
+    $guard->login(new Identity('alice'));
+    $back = $app->handle(new Request('GET', '/login/logout', query: [
+        'client_id' => $client['client_id'],
+        'post_logout_redirect_uri' => 'https://app.example/callback',
+    ]));
+    assert_same(302, $back->getStatus());
+    assert_same('https://app.example/callback', $back->getHeaders()['Location'] ?? null);
+    assert_same(null, $guard->user(), 'login session ended');
+
+    $guard->login(new Identity('alice'));
+    $evil = $app->handle(new Request('GET', '/login/logout', query: [
+        'client_id' => $client['client_id'],
+        'post_logout_redirect_uri' => 'https://evil.example/',
+    ]));
+    assert_same(200, $evil->getStatus(), 'no open redirect');
+    assert_same(null, $guard->user());
+});

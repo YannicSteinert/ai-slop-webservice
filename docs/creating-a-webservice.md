@@ -1,24 +1,43 @@
 # Creating a Webservice (a Module)
 
-This is the core workflow. We'll build a complete **`products`** module: routes,
-a repository, a migration, and a test. Every module follows this same shape.
+This is the core workflow. We'll build a complete **`products`** module: an
+entity, a repository, a policy, routes with validation, a migration and tests.
+Every module follows this same shape. The [`users`](../src/Modules/Users/)
+module is the reference implementation; when in doubt, copy it.
 
-A module is a directory under `src/Modules/<Name>/` containing:
+## The shape of a module
+
+A module is a directory under `src/Modules/<Name>/`. Each class has **one job**:
 
 ```
 src/Modules/Products/
-    ProductsWebservice.php          the API (routes)
-    ProductsRepository.php          data access (optional)
-    Migrations/                     this module's schema (optional)
+    ProductsWebservice.php        HTTP only: routes, read + validate input, respond
+    ProductsRepository.php        SQL only: queries, returns Product entities
+    Product.php                   data only: a readonly entity (one table row)
+    Policies/
+        EditProductPolicy.php     who may do what (registered by the webservice)
+    Migrations/
         M0001_CreateProductsTable.php
+tests/products_test.php
 ```
 
-## Step 1 — Write the webservice class
+Why so strict? A base model that loads itself, validates itself, saves
+itself and turns itself into JSON grows into a class nobody dares to touch.
+Keeping SQL, data, rules and HTTP apart means each file stays small, two
+developers rarely edit the same file, and a reviewer knows where to look.
 
-Create `src/Modules/Products/ProductsWebservice.php`. Extend
-[`bapersbw\Webservice`](../src/Webservice.php) and declare routes with the
-`#[Route]` attribute. Paths are **relative to the module**: the `/products`
-prefix comes from the module map (step 3).
+| Put this… | …here | Never here |
+|---|---|---|
+| SQL | Repository | Webservice, Policy, Entity |
+| "is the caller allowed?" | Policy (`#[Authorize]`) | `if` in the handler |
+| "is the input valid?" | Webservice (or a module service once it grows) | Repository |
+| fields of a row | Entity | arrays passed around |
+| business logic spanning several repositories | `<Name>Service.php` in the module | Webservice |
+
+## Step 1 — The entity
+
+A plain `final readonly class`. Its constructor parameters are its fields. No
+methods that touch the database.
 
 ```php
 <?php
@@ -27,61 +46,30 @@ declare(strict_types=1);
 
 namespace bapersbw\Modules\Products;
 
-use bapersbw\Attributes\Route;
-use bapersbw\Exceptions\HttpException;
-use bapersbw\Http\Response;
-use bapersbw\Webservice;
+use DateTimeImmutable;
 
-final class ProductsWebservice extends Webservice
+final readonly class Product
 {
-    #[Route('GET', '/')]                       // GET /products
-    public function index(): Response
-    {
-        return $this->ok(['products' => []]);
-    }
-
-    #[Route('GET', '/{id}')]                    // GET /products/42
-    public function show(int $id): Response
-    {
-        return $this->ok(['id' => $id]);
-    }
-
-    #[Route('POST', '/')]                       // POST /products
-    public function store(): Response
-    {
-        // Validate every input on the server (BSI CON.10.A8).
-        $name = $this->request->input('name');
-        if (!is_string($name) || trim($name) === '' || mb_strlen($name) > 200) {
-            throw new HttpException(422, 'name must be 1–200 characters.');
-        }
-
-        return $this->created(['id' => 1, 'name' => trim($name)]);
+    public function __construct(
+        public int $id,
+        public string $name,
+        public string $ownerId,              // column owner_id
+        public DateTimeImmutable $createdAt, // column created_at
+    ) {
     }
 }
 ```
 
-Things to notice:
+Columns map to fields by name, `snake_case` → `camelCase`; values are cast to
+the declared type (int, float, bool, string, `DateTimeImmutable`, backed
+enums). A missing column is an error, not a half-filled object. Returned from
+a handler, the entity becomes JSON with **snake_case** keys and ISO 8601 dates:
+`{"id": 1, "name": "Gear", "owner_id": "alice", "created_at": "2026-10-18T09:30:00+00:00"}`.
+See [Database → entities](database.md#entities).
 
-- **Every route needs a bearer token by default.** Routes are deny-by-default
-  (BSI CON.10.A2): without `#[Authorize]`, the caller must still be
-  authenticated. Add `#[AllowAnonymous]` only for routes that really must be
-  public. See [Authorization](authorization.md).
-- **`$this->request`** is the current [`Request`](routing.md#the-request-object),
-  available because the Kernel calls `withContext()` before invoking the handler.
-- **Response helpers** come from the base class: `ok($data)` (200),
-  `created($data)` (201), `json($data, $status)`, `noContent()` (204),
-  `redirect($location)`. Returning a plain array/value also becomes JSON; see
-  [Routing → return values](routing.md#what-a-handler-may-return).
-- **`{id}` becomes the `$id` argument**, validated against the declared type:
-  `/products/abc` is a 400, not product 0. See [Routing](routing.md).
-- **Body fields arrive unchecked.** Validate them in the handler, as `store()`
-  does. Error messages must not reveal internals (BSI CON.10.A10).
+## Step 2 — The repository
 
-## Step 2 — (optional) Add a repository for data access
-
-If the module talks to the database, give it a repository extending
-[`Repository`](../src/Database/Repository.php). Create
-`src/Modules/Products/ProductsRepository.php`:
+All of the module's SQL, handing out entities:
 
 ```php
 <?php
@@ -98,78 +86,191 @@ final class ProductsRepository extends Repository
     {
         return 'products';
     }
+
+    public function get(int $id): ?Product
+    {
+        return $this->one(Product::class, $this->find($id));
+    }
+
+    /** @return list<Product> */
+    public function forOwner(string $ownerId): array
+    {
+        return $this->many(Product::class, $this->where(['owner_id' => $ownerId]));
+    }
+
+    public function add(string $name, string $ownerId): Product
+    {
+        $id = $this->create(['name' => $name, 'owner_id' => $ownerId]);
+
+        return $this->get((int) $id) ?? throw new \RuntimeException('Inserted product not found.');
+    }
 }
 ```
 
-You now have `find()`, `all()`, `where()`, `create()`, `update()` and `delete()`
-for free. Values are always bound as SQL parameters, and column names must be
-plain identifiers (see [Database & Repositories](database.md)). Still pick the
-fields you accept rather than passing `$this->request->body` straight in.
+The base class gives you `find()`, `all()`, `where()`, `create()`, `update()`
+and `delete()` (rows as arrays), plus `one()`/`many()` to turn rows into
+entities. Values are always bound as SQL parameters; column names must be plain
+identifiers. Write anything more complex with `$this->db->select(...)` and
+**always bind values with `?`**.
 
-### How dependencies reach your webservice
+## Step 3 — A policy (who may do what)
 
-Declare them in the constructor; they are **autowired**. The repository only
-needs a `Connection`, which the container knows how to build, so this just
-works:
+Roles alone are often not enough: "may edit products" is a role, "may edit
+*this* product" needs the object. Policies get the matched route, so they can
+look at the `{id}`:
 
 ```php
-final class ProductsWebservice extends Webservice
+<?php
+
+declare(strict_types=1);
+
+namespace bapersbw\Modules\Products\Policies;
+
+use bapersbw\Auth\Identity;
+use bapersbw\Http\Request;
+use bapersbw\Modules\Products\ProductsRepository;
+use bapersbw\Policy\PolicyInterface;
+
+/** products.edit: the owner, or anyone holding products.admin via their posting. */
+final class EditProductPolicy implements PolicyInterface
+{
+    public function __construct(private readonly ProductsRepository $products)
+    {
+    }
+
+    public function authorize(Request $request, array $arguments): bool
+    {
+        $identity = $request->attribute('identity');
+        if (!$identity instanceof Identity) {
+            return false;
+        }
+        if ($identity->hasRole('products.admin')) {
+            return true;
+        }
+
+        $id = $request->attribute('route')->parameters['id'] ?? null;
+
+        return $id !== null && $this->products->get((int) $id)?->ownerId === $identity->id;
+    }
+}
+```
+
+Policies are autowired (here: the repository). See
+[Authorization & Policies](authorization.md).
+
+## Step 4 — The webservice
+
+Extend [`Webservice`](../src/Webservice.php), declare routes with `#[Route]`,
+and register the module's policies by implementing `ProvidesPolicies`:
+
+```php
+<?php
+
+declare(strict_types=1);
+
+namespace bapersbw\Modules\Products;
+
+use bapersbw\Attributes\Authorize;
+use bapersbw\Attributes\Route;
+use bapersbw\Auth\Identity;
+use bapersbw\Exceptions\HttpException;
+use bapersbw\Exceptions\ValidationException;
+use bapersbw\Http\Response;
+use bapersbw\Modules\Products\Policies\EditProductPolicy;
+use bapersbw\Policy\ProvidesPolicies;
+use bapersbw\Webservice;
+
+final class ProductsWebservice extends Webservice implements ProvidesPolicies
 {
     public function __construct(
         private readonly ProductsRepository $products,
     ) {
     }
 
-    #[Route('GET', '/')]
-    public function index(): Response
+    public static function policies(): array
     {
-        return $this->ok(['products' => $this->products->all()]);
+        return ['products.edit' => EditProductPolicy::class];
     }
 
-    #[Route('GET', '/{id}')]
-    public function show(int $id): Response
+    /** @return list<Product> */
+    #[Route('GET', '/mine')]                                    // GET /products/mine
+    public function mine(Identity $identity): array
     {
-        $product = $this->products->find($id);
-        if ($product === null) {
-            throw new HttpException(404, 'Product not found.');
-        }
+        return $this->products->forOwner($identity->id);
+    }
 
-        return $this->ok($product);
+    #[Route('GET', '/{id:\d+}')]                                // GET /products/42
+    public function show(int $id): Product
+    {
+        return $this->products->get($id) ?? throw new HttpException(404, 'Product not found.');
+    }
+
+    #[Authorize('authenticated', 'user', 'products.create')]   // role from the org tree
+    #[Route('POST', '/')]                                       // POST /products
+    public function store(Identity $identity): Response
+    {
+        $name = trim((string) $this->request->input('name', ''));
+
+        $errors = [];
+        if (preg_match('/^.{1,200}$/Du', $name) !== 1) {
+            $errors['name'] = 'Required, at most 200 characters.';
+        }
+        ValidationException::throwIf($errors);              // → 422 with per-field errors
+
+        return $this->created($this->products->add($name, $identity->id));
+    }
+
+    #[Authorize('products.edit')]
+    #[Route('DELETE', '/{id:\d+}')]
+    public function destroy(int $id): Response
+    {
+        $this->products->delete($id);
+
+        return $this->noContent();
     }
 }
 ```
 
-The Kernel resolves the webservice via the container, which inspects the
-constructor, sees `ProductsRepository`, builds it, sees *it* needs a
-`Connection`, and supplies the one bound in `Application`. You can inject any
-autowireable service this way (`TokenStore`, `RateLimiter`,
-`Psr\Log\LoggerInterface`, `bapersbw\Logging\SecurityLogger`, another
-repository, …). See [Architecture → container](architecture.md#the-dependency-container).
+Things to notice:
 
-## Step 3 — Register the module
+- **Every route needs a bearer token by default** (deny-by-default, BSI
+  CON.10.A2). `#[AllowAnonymous]` opts out; use it only when a route really
+  must be public.
+- **`Identity $identity`** in a handler's signature gives you the caller.
+  `$this->identity()` does the same.
+- **`{id}` becomes `$id`**, validated against the declared type: `/products/abc`
+  is a 400, never product 0. `{id:\d+}` additionally keeps it from matching
+  `/products/mine`.
+- **Return an entity, a list of entities, an array, a `Response`, or `null`**
+  (→ 204). See [Routing → return values](routing.md#what-a-handler-may-return).
+- **Validate every body field** on the server, even if the React form already
+  did. `ValidationException` gives every front-end the same error format:
+  `{"error": "Validation failed.", "status": 422, "errors": {"name": "…"}}`.
+- **Error messages must not reveal internals** (BSI CON.10.A10): no SQL, no
+  stack traces, no "user exists but password wrong".
 
-Add one line to [`config/modules.php`](../config/modules.php):
+Dependencies are **autowired**: declare them in the constructor (repositories,
+`TokenStore`, `Psr\Log\LoggerInterface`, `bapersbw\Logging\SecurityLogger`,
+another module's repository, …). See
+[Architecture → container](architecture.md#the-dependency-container).
+
+## Step 5 — Register the module
+
+Add one line to [`config/modules.php`](../config/modules.php). The key is the
+first URL segment:
 
 ```php
-use bapersbw\Modules\Products\ProductsWebservice;
-
-return [
-    'users'    => UsersWebservice::class,
-    'login'    => LoginWebservice::class,
-    'oauth'    => OAuthWebservice::class,
-    'products' => ProductsWebservice::class,   // ← GET/POST /products/...
-];
+'products' => ProductsWebservice::class,   // ← /products/...
 ```
 
-The key is the first URL segment. That's the entire registration: the router
-discovers the routes from the class's attributes.
+That's the entire registration. The routes come from the attributes, the
+policies from `policies()`, the migrations from `Migrations/`.
 
-## Step 4 — (optional) Add a migration
+## Step 6 — The migration
 
 Put schema changes in the module's `Migrations/` folder; the console discovers
-and runs them, and so does the test client (against in-memory sqlite). Write
-the DDL for both drivers. Create
-`src/Modules/Products/Migrations/M0001_CreateProductsTable.php`:
+them, and so does the test client (against in-memory sqlite). Write the DDL for
+both drivers:
 
 ```php
 <?php
@@ -189,11 +290,13 @@ final class M0001_CreateProductsTable implements Migration
             'sqlite' => 'CREATE TABLE products (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )',
             default => 'CREATE TABLE products (
                 id INT IDENTITY(1,1) PRIMARY KEY,
                 name NVARCHAR(200) NOT NULL,
+                owner_id NVARCHAR(100) NOT NULL,
                 created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
             )',
         });
@@ -209,65 +312,59 @@ final class M0001_CreateProductsTable implements Migration
 }
 ```
 
-Then:
-
 ```bash
 php bin/console migrate
 ```
 
-Name classes with a sortable prefix (`M0001_`, `M0002_`, …); they run in that
-order, each in its own transaction. See [Migrations](migrations.md).
+Numbering (`M0001_`, `M0002_`, …) is **per module**, so two developers working
+in different modules never collide. A migration that has been merged is never
+edited again; change the schema with a new one. See [Migrations](migrations.md).
 
-## Step 5 — Test it
-
-Use the [`TestClient`](../src/Testing/TestClient.php). `actingAs()` issues a
-real bearer token, because the API accepts nothing else:
+## Step 7 — Test it
 
 ```php
-// tests/products_test.php
 <?php
+// tests/products_test.php
+
+declare(strict_types=1);
 
 use bapersbw\Auth\Identity;
+use bapersbw\Modules\Products\ProductsRepository;
 
-test('GET /products needs a token', function (): void {
-    client()->get('/products')->assertStatus(401);
-});
-
-test('GET /products returns a list', function (): void {
-    client()->actingAs(new Identity('alice'))
-        ->get('/products')->assertOk()->assertJsonContains(['products' => []]);
+test('POST /products needs the products.create role', function (): void {
+    client()->actingAs(new Identity('alice'))->post('/products', ['name' => 'Gear'])->assertStatus(403);
 });
 
 test('POST /products validates the name', function (): void {
-    client()->actingAs(new Identity('alice'))
-        ->post('/products', ['name' => ''])->assertStatus(422);
+    client()->actingAs(new Identity('alice', roles: ['products.create']))
+        ->post('/products', ['name' => ''])
+        ->assertStatus(422)
+        ->assertJsonContains(['errors' => ['name' => 'Required, at most 200 characters.']]);
+});
+
+test('only the owner may delete a product', function (): void {
+    $client = client();
+    $client->app()->container->get(ProductsRepository::class)->add('Gear', 'alice');
+
+    $client->actingAs(new Identity('bob'))->delete('/products/1')->assertStatus(403);
+    $client->actingAs(new Identity('alice'))->delete('/products/1')->assertStatus(204);
 });
 ```
 
-Run `php tests/run.php`. See [Testing](testing.md) for more.
+`actingAs()` issues a real bearer token for the identity, and its roles are kept
+as given (the test config uses `roles.source = provider`). Run `composer test`.
+See [Testing](testing.md).
 
 ## Checklist for a new module
 
-- [ ] `src/Modules/<Name>/<Name>Webservice.php` extends `Webservice`, methods carry `#[Route]`
-- [ ] every input validated in the handler; public routes marked `#[AllowAnonymous]`
-- [ ] (optional) `<Name>Repository.php` extends `Repository`
-- [ ] (optional) `Migrations/M####_*.php` implement `Migration`, for sqlite and MSSQL
+- [ ] `<Name>Webservice.php`: HTTP only; every route has `#[Route]`; public routes are `#[AllowAnonymous]`, and they are rare
+- [ ] every body field validated; errors through `ValidationException`
+- [ ] `<Name>.php` entity (`final readonly`), `<Name>Repository.php` with all the SQL
+- [ ] object-level checks in `Policies/`, registered via `ProvidesPolicies`, named `<module>.<rule>`
+- [ ] `Migrations/M####_*.php` for sqlite and MSSQL
 - [ ] one line in `config/modules.php`
-- [ ] a `tests/<name>_test.php`
+- [ ] `tests/<name>_test.php`: at least 401/403, validation, and the happy path
+- [ ] `composer check` passes
 
 No other file needs to change. That isolation is the point: a module is a
-self-contained slice of the system.
-
-## Securing routes
-
-Any token is enough by default. To require a type or a role, add `#[Authorize]`:
-
-```php
-#[Authorize('authenticated', 'user', 'admin')]   // human with the admin role
-#[Route('POST', '/')]
-public function store(): Response { /* ... */ }
-```
-
-For objects addressed by id, also check that the caller may access *that*
-object, with a policy of your own. Full details in
-[Authorization & Policies](authorization.md).
+self-contained slice of the system that one developer can own.

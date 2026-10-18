@@ -1,10 +1,17 @@
 # Deployment Checklist
 
-A practical checklist for putting the service into production. It is **not**
-"just edit config" — there are a few operational steps and dev defaults to flip.
+A practical checklist for putting the service on a server. The short version:
 
-`vendor/` is committed, so `composer install` is optional. The app boots without
-a database (the connection is lazy); only DB-backed routes (OAuth) need it.
+```bash
+git clone … && cd webservice                       # or: git pull for an update
+composer install --no-dev                          # optional: vendor/ is committed
+cp config/config.local.php.production-example config/config.local.php   # first time only, then fill in
+php bin/console migrate
+php bin/console config:check                       # must say "OK — no errors."
+```
+
+The app boots without a database (the connection is lazy), but every
+authenticated request needs it (tokens, roles).
 
 ## 1. Server prerequisites
 
@@ -39,31 +46,48 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
       `…/foo/ws/public/index.php/<module>/…` — no rewrite needed.
 - [ ] **`storage/logs/`** exists and is writable by the web server user.
 
-## 2. Configuration (`config/config.php`)
+## 2. Configuration (`config/config.local.php`)
 
-> `config/config.php` is the production file — edit it directly here. The local
-> dev overlay (`config/config.local.php`) is git-ignored, so a fresh clone won't
-> have one; if you ever copied it onto the server, delete it (it would override
-> these values, e.g. forcing sqlite).
+`config/config.php` is the committed, hardened baseline: **never edit it on a
+server** (the next `git pull` would conflict, and secrets would end up in git).
+Everything that is specific to a server, including all secrets, goes in
+`config/config.local.php`, which is git-ignored and deep-merged over the
+baseline. Start from the template:
 
+```bash
+cp config/config.local.php.production-example config/config.local.php
+```
 
-- [ ] **`database`** → your MSSQL `host`, `port`, `database`, `username`,
-      `password` (`encrypt` on for Azure SQL / enforced TLS).
+Restrict the file to the web server account (read) and administrators. Fill in:
+
+- [ ] **`database`** → MSSQL `host`, `port`, `database`, `username`,
+      `password` (a least-privilege login, never `sa`).
+- [ ] **`cors.allowed_origins`** → every front-end's exact origin
+      (`https://app.example.gov`). See [Front-end Integration](frontend-integration.md).
 - [ ] **`auth.saml.settings`** → real `idp` (`entityId`, `singleSignOnService.url`,
-      `x509cert`) and `sp` (`entityId`, `assertionConsumerService.url` pointing at
-      `https://<you>/login/saml/callback`).
-- [ ] **`auth.ldap`** (only if LDAP is enabled) → real `host`, `base_dn`,
-      `user_attribute` (AD: `sAMAccountName`), and `bind_dn`/`bind_password` if
-      the directory doesn't allow anonymous search.
-- [ ] **SAML behind HTTPS**: the AuthnRequest cookie is `SameSite=None; Secure`,
-      which browsers only accept over HTTPS. Without HTTPS, SAML login can't
-      complete.
+      `x509cert`) and `sp` (`entityId`, `assertionConsumerService.url` =
+      `https://<you>/login/saml/callback`). Give the IdP team the SP metadata at
+      `https://<you>/login/saml/metadata`.
+- [ ] **`roles.posting_attribute`** → the IdP attribute that carries the user's
+      posting id (ask the IAM team). Make sure the org tables (`dbo.org_tree`,
+      `dbo.roles`, `dbo.role_assignments`) are filled by the HR/IAM sync; without a
+      posting a user has **no roles**.
+- [ ] **`auth.ldap`** only if LDAP is enabled as a fallback → `host`, `base_dn`,
+      `user_attribute` (AD: `sAMAccountName`), `bind_dn`/`bind_password`.
+- [ ] **SAML needs HTTPS**: the AuthnRequest cookie is `SameSite=None; Secure`,
+      which browsers only accept over HTTPS.
+
+Then run `php bin/console config:check`. It reports development settings that
+must not be live (debug, fake LDAP, sqlite, `roles.source = provider`, `'*'` or
+plain-HTTP origins, an incomplete IdP, …), an unwritable log directory, an
+unreachable database and pending migrations, and exits non-zero on any error,
+so a deploy script can stop on it.
 
 ## 3. Hardened defaults — don't weaken them ⚠️
 
 `config/config.php` ships the **production** values (BSI CON.10 / APP.3.1, see
-[security.md](security.md)). Development relaxes them in the git-ignored
-`config.local.php`, which must never reach the server.
+[security.md](security.md)). A developer's `config.local.php` relaxes them; a
+server's must not (`config:check` enforces the table below).
 
 | Key | Baseline (production) | Why |
 |---|---|---|
@@ -79,19 +103,25 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
 | `database.trust_server_certificate` | `false` | verify the DB server's TLS certificate |
 | `logging.level` | `info` | `debug` logs directory attributes (personal data) |
 | `cors.allowed_origins` | `[]` | add only your real front-end origin(s) |
+| `roles.source` | `org_tree` | roles come only from the org tree; a user without a posting has none |
 | `cors.allow_credentials` | `false` | the API uses bearer tokens, so cookies are never needed cross-origin |
 
 ## 4. Database setup
 
-- [ ] Run migrations (creates `oauth_tokens`, `oauth_clients`, `users`, and
-      `auth_throttle` for login lockout. Without it, login fails):
+- [ ] Run migrations (creates the OAuth tables, `users`, `auth_throttle` for
+      login lockout, and the org tables if they don't exist yet. Without it,
+      login fails):
       ```bash
       php bin/console migrate
       php bin/console migrate:status   # verify all applied
       ```
-- [ ] Register each inward OAuth client (prints the secret once — store it):
+- [ ] Register each front-end as a **public** client, one per app and
+      environment, and each server-side caller as a confidential one (prints the
+      secret once; store it):
       ```bash
-      php bin/console oauth:client:create "Onboarding App"
+      php bin/console oauth:client:create:public "Onboarding" https://onboarding.example.gov/callback
+      php bin/console oauth:client:create "Nightly import job"
+      php bin/console oauth:client:list
       ```
 - [ ] Schedule cleanup of expired tokens and throttle counters (MSSQL also
       self-purges tokens via a trigger, but a cron is good hygiene):
@@ -103,7 +133,8 @@ a database (the connection is lazy); only DB-backed routes (OAuth) need it.
 
 ```bash
 curl -i https://<you>/login                 # 200 (LDAP form) or 302 (SAML redirect)
-curl -i https://<you>/users/1/show           # 401: routes are deny-by-default
+curl -i https://<you>/users/1                # 401: routes are deny-by-default
+curl -s https://<you>/login/saml/metadata | head -3   # SP metadata for the IdP
 curl -sI https://<you>/login/whoami | grep -iE 'strict-transport|content-security|x-content-type'   # security headers present
 # inward:
 curl -X POST https://<you>/oauth/token \
@@ -130,13 +161,23 @@ These can't be done in code:
 - [ ] **Monitoring**: watch `security-*.log` for lockouts (`Login locked out`,
       `OAuth token endpoint locked`) and policy denials.
 
+## Updating
+
+```bash
+git pull                         # config.local.php is git-ignored, so this never conflicts
+php bin/console migrate
+php bin/console config:check
+```
+
+Roll back code with `git checkout <previous tag>`; roll back a schema change
+with `php bin/console migrate:rollback` **before** that, and only if the
+migration's `down()` is safe for the data (the org tables' is a no-op on MSSQL).
+
 ## Notes
 
-- **Secrets** currently live in `config/config.php` as plaintext. For a hardened
-  deploy, read them from environment variables / a secret store instead of
-  committing real values. (Ask if you want the env-var config variant.)
-- **`UsersWebservice`** returns hard-coded demo data — it is the example module,
-  not wired to the `users` table. Replace it with real logic (and inject
-  `UsersRepository`) before relying on it.
 - **Sessions** end after `session.idle_timeout` without activity and at the
   latest `session.absolute_timeout` after login; there is no remember-me layer.
+- **Several servers** behind a load balancer: the login session uses PHP's
+  session storage, which is per server unless `session.save_handler` points at
+  shared storage, or the balancer keeps a browser on one server. Tokens,
+  throttling and roles are in the database and work on any server.

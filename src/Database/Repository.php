@@ -110,6 +110,34 @@ abstract class Repository
         );
     }
 
+    /**
+     * A row as a typed entity (see {@see Hydrator}), or null for no row:
+     *   return $this->one(User::class, $this->find($id));
+     *
+     * @template T of object
+     * @param class-string<T>           $class
+     * @param array<string, mixed>|null $row
+     * @return T|null
+     */
+    protected function one(string $class, ?array $row): ?object
+    {
+        return $row === null ? null : Hydrator::hydrate($class, $row);
+    }
+
+    /**
+     * Rows as typed entities:
+     *   return $this->many(User::class, $this->all());
+     *
+     * @template T of object
+     * @param class-string<T>            $class
+     * @param list<array<string, mixed>> $rows
+     * @return list<T>
+     */
+    protected function many(string $class, array $rows): array
+    {
+        return Hydrator::hydrateAll($class, $rows);
+    }
+
     /** A column name, or an exception if it isn't a plain identifier. */
     private function column(int|string $name): string
     {

@@ -295,3 +295,19 @@ test('repository rejects column names that are not plain identifiers', function 
     assert_throws(\InvalidArgumentException::class, fn () => $users->where(['1=1 OR username' => 'x']));
     assert_true($users->create(['username' => 'ada']) !== '');
 });
+
+test('SAML SP metadata is published for registering the service at the IdP', function (): void {
+    [$app] = test_app(saml_config());
+    $response = $app->handle(new Request('GET', '/login/saml/metadata'));
+
+    assert_same(200, $response->getStatus(), $response->getBody());
+    assert_true(str_contains($response->getHeaders()['Content-Type'] ?? '', 'samlmetadata+xml'));
+    assert_true(str_contains($response->getBody(), 'https://service.example.com/login/saml/callback'));
+});
+
+test('SAML metadata is 404 when SAML is not enabled', function (): void {
+    $config = test_config();
+    $config['auth']['enabled'] = ['ldap']; // (test_config merges lists by index)
+
+    client($config)->get('/login/saml/metadata')->assertStatus(404);
+});

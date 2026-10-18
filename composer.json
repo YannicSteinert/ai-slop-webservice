@@ -1,14 +1,43 @@
 {
     "name": "bapersbw/webservice",
+    "description": "Central API for the organisation's front-end apps: attribute routing, OAuth2 for clients, SAML/LDAP login, position-based roles.",
     "type": "project",
+    "license": "proprietary",
     "autoload": {
         "psr-4": {
             "bapersbw\\": "src/"
         }
     },
     "require": {
+        "php": ">=8.3",
+        "ext-dom": "*",
+        "ext-json": "*",
+        "ext-openssl": "*",
+        "ext-pdo": "*",
         "onelogin/php-saml": "^4.1",
-        "psr/log": "^3.0",
-        "php": ">=8.3"
+        "psr/log": "^3.0"
+    },
+    "suggest": {
+        "ext-pdo_sqlsrv": "Production database (MSSQL)",
+        "ext-pdo_sqlite": "Local development and the test suite",
+        "ext-ldap": "LDAP login (fallback provider)"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "@php tests/run.php",
+        "lint": "@php tools/lint.php",
+        "check": [
+            "@lint",
+            "@test"
+        ],
+        "config-check": "@php bin/console config:check"
+    },
+    "scripts-descriptions": {
+        "test": "Run the test suite",
+        "lint": "Syntax-check every PHP file",
+        "check": "Lint + tests (what CI runs)",
+        "config-check": "Production readiness of this machine's config"
     }
 }

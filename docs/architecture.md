@@ -13,7 +13,8 @@ public/index.php
              1. assign a request_id
              2. CORS preflight?  — answer OPTIONS immediately (204 + CORS headers)
              3. resolve identity  — TokenGuard (bearer token; the only API credential)
-             4. Router::match()    — module → attribute route
+                                    + roles re-read via RoleResolverInterface (org tree)
+             4. Router::match()    — module → attribute route (stored as the `route` attribute)
              5. enforce policies   — each #[Authorize] checked via the Gate (none = authenticated)
              6. dispatch           — instantiate the webservice, bind args, invoke
              7. normalise result   — Response / null(204) / value(JSON)
@@ -38,16 +39,17 @@ every response whose request carries an allowed `Origin`. Config
 ```php
 'cors' => [
     'allowed_origins' => ['http://localhost:5173'], // explicit list, or ['*'] for any
-    'allowed_methods' => ['GET', 'POST', 'OPTIONS'],
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     'allowed_headers' => null,       // null = reflect the preflight's requested headers
-    'allow_credentials' => true,     // echoes the origin back (spec forbids '*' + credentials)
+    'allow_credentials' => false,    // the API uses bearer tokens, never cookies cross-origin
     'max_age' => 600,
 ],
 ```
 
 An origin that isn't allow-listed simply receives no CORS headers, so the
-browser blocks it. Set `allowed_origins` to your real front-end origins in
-production.
+browser blocks it. In production, list every front-end's origin in the
+server's `config.local.php` (`config:check` rejects `'*'` and plain HTTP). See
+[Front-end Integration](frontend-integration.md).
 
 ## The core classes
 
@@ -60,7 +62,9 @@ production.
 | `Webservice` | [src/Webservice.php](../src/Webservice.php) | Base class every module extends; holds the request/container and offers response helpers. |
 | `Container` | [src/Container/Container.php](../src/Container/Container.php) | Tiny DI container with constructor autowiring. |
 | `Request` / `Response` | [src/Http/](../src/Http/) | Immutable-ish HTTP value objects. |
-| `Gate` | [src/Policy/Gate.php](../src/Policy/Gate.php) | Policy registry; the Kernel asks it to authorize routes. |
+| `Gate` | [src/Policy/Gate.php](../src/Policy/Gate.php) | Policy registry; the Kernel asks it to authorize routes. Module policies are registered lazily. |
+| `RoleResolverInterface` | [src/Auth/](../src/Auth/OrgTreeRoleResolver.php) | Decides a user's current roles (default: from the org tree). |
+| `Hydrator` | [src/Database/Hydrator.php](../src/Database/Hydrator.php) | Rows → typed readonly entities. |
 
 ## Composition root: `Application`
 
@@ -83,13 +87,14 @@ It:
 4. binds `AuthManager`, `SessionGuard`, `TokenStore`, `RateLimiter` and a lazy
    `Connection` into the container (so autowired webservices and repositories
    can receive them);
-5. defines the role resolver (roles from the org tree for identities with a
-   `posting_id`, re-read on every request);
-6. creates the `Gate` and registers the built-in `authenticated` policy;
+5. binds the `RoleResolverInterface` ([`OrgTreeRoleResolver`](../src/Auth/OrgTreeRoleResolver.php):
+   roles from the user's posting in the org tree, re-read on every request);
+6. creates the `Gate`, registers the built-in `authenticated` policy, then the
+   policies of every module that implements `ProvidesPolicies`;
 7. constructs the `Kernel` with all of the above.
 
-`$app->handle($request)` delegates to the Kernel. `$app->gate()` exposes the gate
-so you can register more policies (see [Authorization](authorization.md)).
+`$app->handle($request)` delegates to the Kernel. `$app->gate()` exposes the
+gate (see [Authorization](authorization.md)).
 
 The front controller is therefore tiny — see [`public/index.php`](../public/index.php):
 
@@ -118,7 +123,7 @@ $app->handle(Request::fromGlobals())->send();
 > defaults), autowiring just works. If it needs scalars/config, add a `bind()`
 > in `Application`.
 
-See [Dependency injection in practice](creating-a-webservice.md#how-dependencies-reach-your-webservice).
+See [Dependency injection in practice](creating-a-webservice.md#step-4--the-webservice).
 
 ## Error handling
 
@@ -133,14 +138,17 @@ class are included only when `config['debug']` is true. Both are logged — see
 use bapersbw\Exceptions\HttpException;
 
 throw new HttpException(404, 'Widget not found.');
-throw new HttpException(422, 'Validation failed.', ['X-Hint' => 'name required']);
+ValidationException::throwIf(['name' => 'Required.']); // 422 + {"errors": {"name": "Required."}}
 ```
+
+Every error response has the same JSON shape, `{"error": "…", "status": n}`
+(plus `errors` for 422), which every front-end can rely on.
 
 ## Why it's shaped this way
 
-- **Modules = microservices.** Each module owns its routes, data access and
-  migrations, so features stay isolated and a new app (e.g. onboarding) is just
-  a new module.
+- **Modules = microservices.** Each module owns its routes, data access,
+  policies and migrations, so features stay isolated, a new app's backend
+  (e.g. onboarding) is just a new module, and one developer can own it.
 - **Resolution vs. enforcement are separate.** The Kernel *resolves* who you are
   (identity) but never rejects on its own; rejecting is a *policy* decision. This
   keeps auth flexible and testable.

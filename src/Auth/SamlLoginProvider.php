@@ -66,6 +66,32 @@ final class SamlLoginProvider implements LoginProviderInterface
         return Response::redirect($url)->withHeader('Set-Cookie', $cookie);
     }
 
+    /**
+     * This service provider's SAML metadata (entity id, ACS URL, certificate),
+     * for registering the service at the IdP. Public by nature.
+     */
+    public function metadata(): Response
+    {
+        $settings = $this->auth()->getSettings();
+        $xml = $settings->getSPMetadata();
+        $errors = $settings->validateMetadata($xml);
+        if ($errors !== []) {
+            throw new HttpException(500, 'SAML SP metadata is invalid: ' . implode(', ', $errors));
+        }
+
+        return new Response($xml, 200, ['Content-Type' => 'application/samlmetadata+xml; charset=utf-8']);
+    }
+
+    /** Expire the AuthnRequest cookie once a response has been processed. */
+    public function forgetRequestCookie(Request $request): string
+    {
+        return sprintf(
+            '%s=; Path=/; Max-Age=0; HttpOnly; %s',
+            self::REQUEST_COOKIE,
+            $request->secure ? 'Secure; SameSite=None' : 'SameSite=Lax',
+        );
+    }
+
     /** Credentials are checked (and throttled) at the IdP. */
     public function subject(Request $request): ?string
     {

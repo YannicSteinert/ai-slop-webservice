@@ -104,7 +104,8 @@ final class Request
     /** Strip the resolved base so routing sees module-relative paths. */
     private static function stripBase(string $path, string $base): string
     {
-        if ($base !== '' && $base !== '/' && str_starts_with($path, $base)) {
+        // Only at a segment boundary: base "/api" must not eat "/apiX/users".
+        if ($base !== '' && $base !== '/' && ($path === $base || str_starts_with($path, $base . '/'))) {
             $path = substr($path, strlen($base));
         }
 

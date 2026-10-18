@@ -26,8 +26,9 @@ use bapersbw\Attributes\AllowAnonymous;
 public function health(): Response { ... }
 ```
 
-Roles are re-read on every request (from the org tree via the user's
-`posting_id`), so a policy always sees the current roles, not the ones from login.
+Roles are re-read on every request from the **org tree** (see
+[Position-based roles](#position-based-roles) below), so a policy always sees
+the current roles, not the ones from login.
 
 For objects addressed by id (`/orders/{id}`), checking the role isn't enough:
 write a policy that checks the caller may access *that* object (see
@@ -81,8 +82,8 @@ final class OwnsProductPolicy implements PolicyInterface
             return false;
         }
 
-        $match = $request->attribute('route');          // the RouteMatch
-        $ownerId = $match->parameters['owner_id'] ?? null;
+        $match = $request->attribute('route');          // the RouteMatch (handler + path parameters)
+        $ownerId = $match->parameters['owner_id'] ?? null; // raw strings, before casting
 
         return $identity->id === $ownerId;
     }
@@ -91,13 +92,27 @@ final class OwnsProductPolicy implements PolicyInterface
 
 ## Registering a policy
 
-Register it on the gate. The composition root exposes it via `$app->gate()`;
-do this in [`public/index.php`](../public/index.php) (and in tests that need it):
+The module that owns a policy registers it: its webservice implements
+[`ProvidesPolicies`](../src/Policy/ProvidesPolicies.php). No shared file is
+edited, and tests boot with the module's policies automatically.
 
 ```php
-$app = new Application($config, $modules);
-$app->gate()->register('products.owns', new OwnsProductPolicy());
+use bapersbw\Policy\ProvidesPolicies;
+
+final class ProductsWebservice extends Webservice implements ProvidesPolicies
+{
+    public static function policies(): array
+    {
+        return ['products.owns' => OwnsProductPolicy::class];
+    }
+}
 ```
+
+The policy is built through the container the first time it is needed, so its
+constructor may ask for a repository or the logger. Name policies
+`<module>.<rule>`; two modules registering the same name is a boot error, not a
+silent override. (Outside a module, `$app->gate()->register()` still exists,
+e.g. in a test.)
 
 Then guard the route:
 
@@ -126,10 +141,74 @@ constrained by type and/or roles given as arguments:
 Arguments that equal `user`/`client` constrain the identity *type*; any other
 argument is treated as a required *role*.
 
+## Position-based roles
+
+In this organisation, what someone may do follows from **the posting they hold**
+(Dienstposten) in the org structure, not from a group in the IdP. The IdP only
+says who they are and which posting is theirs.
+
+```
+ IdP (SAML)                       this API, every request
+ ──────────                       ───────────────────────
+ NameID: alice           ─►       token → Identity(alice, posting_id=42)
+ posting_id: 42                     │
+                                    ▼  OrgTreeRoleResolver
+                          org_tree:  U:ministry ─┬─ U:dept-3 ─── P:42
+                                                 └─ …
+                          role_assignments:
+                            U:ministry → reader        (inherits = 1)  ✓ applies to everything below
+                            U:ministry → ministry.lead (inherits = 0)  ✗ only on the unit's own node
+                            P:42       → clerk                         ✓ directly on the posting
+                                    ▼
+                          identity.roles = [clerk, reader]  → policies
+```
+
+How it works ([`OrgTreeRoleResolver`](../src/Auth/OrgTreeRoleResolver.php)):
+
+- The IdP attribute named in `roles.posting_attribute` (default `posting_id`)
+  carries the posting id. Ask the IAM team which attribute it is, e.g. an
+  `urn:oid:…` name, and set it in config.
+- Posting nodes are `P:<posting id>`; units can use any other id (`U:…`).
+- A posting gets the roles assigned to its own node, plus every role marked
+  `inherits` on a unit above it.
+- Roles are looked up on **every request**. Moving someone to another posting,
+  or withdrawing a role, takes effect immediately, without waiting for tokens to
+  expire.
+- `roles.source = 'org_tree'` (production): a user **without** a posting has
+  **no roles**. The IdP can never grant roles by itself. `'provider'` keeps the
+  IdP's/fake user's roles instead (development and tests only;
+  `config:check` flags it).
+- OAuth clients (`client_credentials`) keep their own (empty) roles.
+
+The tables (`org_tree`, `roles`, `role_assignments`) belong to the
+[`Org` module](../src/Modules/Org/). On MSSQL its migration only creates them
+if they don't exist yet (`dbo.*`), because in production they are usually
+filled by the HR/IAM sync. Different table names: `roles.tables` in config. To
+source roles from somewhere else entirely (e.g. an IAM REST API), implement
+`RoleResolverInterface` and bind it in `Application`.
+
+Try it locally (sqlite):
+
+```sql
+INSERT INTO org_tree (node_id, parent_node_id, name) VALUES ('U:ministry', NULL, 'Ministry'), ('P:42', 'U:ministry', 'Clerk desk 42');
+INSERT INTO roles (name) VALUES ('users.admin');
+INSERT INTO role_assignments (node_id, role_id, inherits) VALUES ('P:42', 1, 0);
+```
+
+then give the fake LDAP user `'attributes' => ['posting_id' => '42']` and remove
+`roles.source = provider` from `config.local.php`. `GET /org/me` shows the
+result.
+
+**Naming roles:** `<module>.<role>` (`users.admin`, `documents.read`), agreed
+with whoever maintains the org tree. A role name is a contract between the org
+data and the code: renaming one is a change to both.
+
 ## Notes
 
-- Policies run **after** identity resolution, so `request->attribute('identity')`
-  is populated (or null) by the time a policy runs.
+- Policies run **after** identity resolution and routing, so
+  `request->attribute('identity')` (or null) and `request->attribute('route')`
+  (the `RouteMatch`: handler and raw path parameters) are set by the time a
+  policy runs.
 - A denied policy returns **401** for an anonymous caller and **403** for a
   signed-in one.
 - The identity comes from the bearer token only; the login session cookie is

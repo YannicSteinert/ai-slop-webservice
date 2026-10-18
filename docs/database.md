@@ -103,6 +103,63 @@ inject SQL (BSI CON.10.A9), but pick the fields you accept anyway. For anything
 beyond simple CRUD, drop to `$this->db` (the `Connection`) as above, and always
 use `?` placeholders.
 
+## Entities
+
+The inherited methods return rows as arrays. Don't hand those arrays to the
+rest of the module: turn them into **entities**, plain `final readonly`
+classes, in the repository, and give the repository methods typed signatures.
+
+```php
+final readonly class Product
+{
+    public function __construct(
+        public int $id,
+        public string $name,
+        public ?string $ownerId,               // column owner_id
+        public DateTimeImmutable $createdAt,   // column created_at
+        public ProductStatus $status,          // a backed enum, column status
+        public bool $archived = false,         // a default is used when the column is absent
+    ) {}
+}
+
+final class ProductsRepository extends Repository
+{
+    protected function table(): string { return 'products'; }
+
+    public function get(int $id): ?Product
+    {
+        return $this->one(Product::class, $this->find($id));
+    }
+
+    /** @return list<Product> */
+    public function lowStock(int $threshold): array
+    {
+        return $this->many(Product::class, $this->db->select('SELECT * FROM products WHERE qty < ?', [$threshold]));
+    }
+}
+```
+
+[`Hydrator`](../src/Database/Hydrator.php) (behind `one()`/`many()`) builds the
+entity through its constructor:
+
+- column → parameter by name, `snake_case` → `camelCase`, or the exact name;
+- values cast to the declared type: `int`, `float`, `bool` (MSSQL `BIT` /
+  sqlite `0/1`), `string`, `DateTimeImmutable`, backed enums;
+- extra columns are ignored; a missing column without a default, or `NULL` for a
+  non-nullable field, throws, so a typo or schema drift fails loudly.
+
+Returned from a handler, an entity becomes JSON with `snake_case` keys and ISO
+8601 dates (see [Routing → return values](routing.md#what-a-handler-may-return)),
+the same shape as the columns. To leave a field out of the JSON (an internal
+flag, a hash), return a purpose-built array or a `JsonSerializable` view instead
+of the entity.
+
+**Why not a base model** that loads, saves and serialises itself? It is
+convenient at first and then grows into the class everything depends on.
+Entities that only hold data, repositories that only run SQL, and policies that
+only decide keep each piece small and replaceable, and let two people work on
+the same module without colliding.
+
 ## How a repository reaches a webservice
 
 A repository's only dependency is the `Connection`, which `Application` binds
@@ -114,7 +171,7 @@ public function __construct(private readonly ProductsRepository $products) {}
 ```
 
 No factory, no registration. See
-[Creating a Webservice → dependencies](creating-a-webservice.md#how-dependencies-reach-your-webservice).
+[Creating a Webservice → dependencies](creating-a-webservice.md#step-4--the-webservice).
 
 ## Where the connection is wired
 

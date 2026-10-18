@@ -6,17 +6,18 @@ namespace bapersbw;
 
 use bapersbw\Attributes\Authorize;
 use bapersbw\Auth\Identity;
+use bapersbw\Auth\RoleResolverInterface;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\TokenGuard;
 use bapersbw\Container\Container;
 use bapersbw\Exceptions\HttpException;
+use bapersbw\Exceptions\ValidationException;
 use bapersbw\Http\Request;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
 use bapersbw\Policy\Gate;
 use bapersbw\Routing\RouteMatch;
 use bapersbw\Routing\Router;
-use Closure;
 use Psr\Log\LoggerInterface;
 use ReflectionMethod;
 use ReflectionNamedType;
@@ -27,7 +28,7 @@ use Throwable;
  *
  *   1. resolve the identity from the bearer token (the only API credential)
  *      and refresh its roles from the source of truth;
- *   2. route to a module + attribute route;
+ *   2. route to a module + attribute route (stored as the `route` attribute);
  *   3. enforce the route's #[Authorize] policies — or, when it has none and is
  *      not #[AllowAnonymous], require an authenticated identity (deny by default);
  *   4. invoke the handler, binding arguments from the path and container;
@@ -56,7 +57,7 @@ final class Kernel
         private readonly Gate $gate,
         private readonly array $config = [],
         private readonly ?SecurityLogger $securityLogger = null,
-        private readonly ?Closure $roleResolver = null,
+        private readonly ?RoleResolverInterface $roleResolver = null,
     ) {
     }
 
@@ -104,6 +105,9 @@ final class Kernel
             $request = $this->authenticate($request);
 
             $match = $this->router->match($request);
+            // Policies and handlers can read the matched route (handler, path
+            // parameters) — e.g. an ownership policy checks {id} against the caller.
+            $request = $request->withAttribute('route', $match);
             $this->enforcePolicies($match, $request);
 
             $response = $this->dispatch($match, $request);
@@ -129,7 +133,7 @@ final class Kernel
         }
 
         if ($this->roleResolver !== null) {
-            $roles = ($this->roleResolver)($identity);
+            $roles = $this->roleResolver->rolesFor($identity);
             if (is_array($roles)) {
                 $identity = $identity->withRoles(array_values($roles));
             }
@@ -206,7 +210,7 @@ final class Kernel
         if ($request->method === 'OPTIONS') {
             $response->withHeader(
                 'Access-Control-Allow-Methods',
-                implode(', ', (array) ($cors['allowed_methods'] ?? ['GET', 'POST', 'OPTIONS'])),
+                implode(', ', (array) ($cors['allowed_methods'] ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])),
             );
 
             $allowHeaders = ($cors['allowed_headers'] ?? null) !== null
@@ -268,7 +272,9 @@ final class Kernel
 
     /**
      * Bind handler arguments by name from the path (cast to the declared scalar
-     * type), the Request by type hint, or the container for other classes.
+     * type), the Request and the caller's Identity by type hint, or the
+     * container for other classes. A non-nullable Identity on a route that
+     * allows anonymous callers answers 401 when no one is signed in.
      *
      * @param array<string, string> $parameters
      * @return list<mixed>
@@ -285,6 +291,12 @@ final class Kernel
                 $arguments[] = $this->cast($parameters[$name], $type);
             } elseif ($type instanceof ReflectionNamedType && $type->getName() === Request::class) {
                 $arguments[] = $request;
+            } elseif ($type instanceof ReflectionNamedType && $type->getName() === Identity::class) {
+                $identity = $request->attribute('identity');
+                if (!$identity instanceof Identity && !$type->allowsNull()) {
+                    throw new HttpException(401, 'Authentication required.', ['WWW-Authenticate' => 'Bearer']);
+                }
+                $arguments[] = $identity instanceof Identity ? $identity : null;
             } elseif ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
                 $arguments[] = $this->container->get($type->getName());
             } elseif ($parameter->isDefaultValueAvailable()) {
@@ -349,7 +361,12 @@ final class Kernel
             'message' => $message,
         ]);
 
-        $response = Response::json(['error' => $clientMessage, 'status' => $status], $status);
+        $payload = ['error' => $clientMessage, 'status' => $status];
+        if ($e instanceof ValidationException) {
+            $payload['errors'] = $e->errors();
+        }
+
+        $response = Response::json($payload, $status);
         foreach ($e->getHeaders() as $name => $value) {
             $response->withHeader($name, $value);
         }

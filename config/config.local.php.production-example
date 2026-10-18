@@ -1,0 +1,68 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * SERVER configuration — copy this file to `config/config.local.php` on each
+ * server (production, staging) and fill it in. That file is git-ignored, so
+ * `git pull` never touches it and its secrets never reach the repository.
+ * Restrict it to the web server account (read only) and administrators.
+ *
+ * Only list what differs from the hardened baseline in config/config.php;
+ * everything else (timeouts, throttling, security headers, …) is inherited.
+ *
+ * Afterwards run `php bin/console config:check` — it must report no errors.
+ */
+return [
+    // Only when auto-detection from SCRIPT_NAME is wrong, e.g. '/foo/ws/public'.
+    // 'base_path' => '',
+
+    'database' => [
+        'host' => 'sql.example.internal',
+        'port' => 1433,
+        'database' => 'webservice',
+        'username' => 'webservice_app', // least privilege, never 'sa'
+        'password' => 'CHANGE-ME',
+    ],
+
+    // Every React front-end's origin (scheme://host[:port]), exactly. Keep in
+    // sync with the redirect URIs registered for its OAuth client.
+    'cors' => [
+        'allowed_origins' => [
+            'https://app1.example.gov',
+            // 'https://app2.example.gov',
+        ],
+    ],
+
+    'auth' => [
+        'saml' => [
+            'settings' => [
+                'sp' => [
+                    'entityId' => 'https://api.example.gov/login/saml/metadata',
+                    'assertionConsumerService' => [
+                        'url' => 'https://api.example.gov/login/saml/callback',
+                    ],
+                ],
+                'idp' => [
+                    'entityId' => 'https://idp.example.gov/realms/main',
+                    'singleSignOnService' => ['url' => 'https://idp.example.gov/realms/main/protocol/saml'],
+                    'x509cert' => 'MIIC...the IdP signing certificate...',
+                ],
+            ],
+        ],
+
+        // Only if LDAP is enabled as a fallback (auth.enabled):
+        // 'ldap' => [
+        //     'host' => 'ldaps://ldap.example.internal',
+        //     'base_dn' => 'ou=people,dc=example,dc=gov',
+        //     'user_attribute' => 'sAMAccountName',
+        //     'bind_dn' => 'cn=svc-webservice,ou=services,dc=example,dc=gov',
+        //     'bind_password' => 'CHANGE-ME',
+        // ],
+    ],
+
+    // The IdP attribute that carries the user's posting (Dienstposten) id.
+    'roles' => [
+        'posting_attribute' => 'posting_id',
+    ],
+];

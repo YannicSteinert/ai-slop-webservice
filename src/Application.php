@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace bapersbw;
 
 use bapersbw\Auth\AuthManager;
-use bapersbw\Auth\Identity;
+use bapersbw\Auth\OrgTreeRoleResolver;
 use bapersbw\Auth\RateLimiter;
+use bapersbw\Auth\RoleResolverInterface;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenGuard;
@@ -17,9 +18,9 @@ use bapersbw\Http\Request;
 use bapersbw\Http\Response;
 use bapersbw\Logging\LoggerFactory;
 use bapersbw\Logging\SecurityLogger;
-use bapersbw\Modules\Users\UsersRepository;
 use bapersbw\Policy\AuthenticatedPolicy;
 use bapersbw\Policy\Gate;
+use bapersbw\Policy\ProvidesPolicies;
 use bapersbw\Routing\Router;
 use Psr\Log\LoggerInterface;
 
@@ -87,6 +88,7 @@ final class Application
             (int) ($oauth['ttl'] ?? 900),
             (int) ($oauth['code_ttl'] ?? 300),
             (int) ($oauth['refresh_ttl'] ?? 1209600),
+            $securityLogger,
         );
         $tokenGuard = new TokenGuard($tokenStore);
 
@@ -96,21 +98,28 @@ final class Application
         $container->instance(SessionGuard::class, $sessionGuard);
         $container->instance(RateLimiter::class, $limiter);
 
-        // Roles are re-read on every request (BSI CON.10.A2): a user's roles
-        // come from the org tree via their posting, so a withdrawn role takes
-        // effect at once instead of when the session/token expires. Identities
-        // without a posting (clients, dev users) keep the roles they carry.
-        $roleResolver = static function (Identity $identity) use ($container): ?array {
-            $postingId = $identity->attribute('posting_id');
-            if ($identity->type !== Identity::TYPE_USER || !is_string($postingId) || $postingId === '') {
-                return null;
-            }
-
-            return $container->get(UsersRepository::class)->rolesForPosting($postingId);
-        };
+        // Roles are re-read on every request (BSI CON.10.A2) from the org tree,
+        // via the posting the IdP names for the user (see OrgTreeRoleResolver).
+        // To source them elsewhere, implement RoleResolverInterface and bind it here.
+        $roleConfig = (array) ($config['roles'] ?? []);
+        $container->bind(
+            RoleResolverInterface::class,
+            static fn (Container $c) => new OrgTreeRoleResolver($c->get(Connection::class), $roleConfig),
+        );
 
         $this->gate = new Gate();
         $this->gate->register('authenticated', new AuthenticatedPolicy());
+        $container->instance(Gate::class, $this->gate);
+
+        // Each module registers the policies it owns (ProvidesPolicies); they
+        // are built through the container on first use.
+        foreach ($modules as $class) {
+            if (is_subclass_of($class, ProvidesPolicies::class)) {
+                foreach ($class::policies() as $name => $policyClass) {
+                    $this->gate->add($name, static fn () => $container->make($policyClass));
+                }
+            }
+        }
 
         $this->kernel = new Kernel(
             router: new Router($modules),
@@ -121,7 +130,7 @@ final class Application
             gate: $this->gate,
             config: $config,
             securityLogger: $securityLogger,
-            roleResolver: $roleResolver,
+            roleResolver: $container->get(RoleResolverInterface::class),
         );
     }
 

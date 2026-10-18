@@ -19,7 +19,8 @@ use ReflectionClass;
  *
  * It also loads the attribute routes (reflection, cached per class) and
  * compiles path templates like "/{user_id}/show" — including constraints such
- * as "/{id:\d+}" and multiple parameters — into named regexes.
+ * as "/{id:\d+}" or "/{code:[A-Z]{2}\d+}" and multiple parameters — into
+ * named regexes.
  */
 final class Router
 {
@@ -125,14 +126,14 @@ final class Router
         $pattern = '';
 
         $parts = preg_split(
-            '/(\{[a-zA-Z_][a-zA-Z0-9_]*(?::[^{}]+)?\})/',
+            '/(\{[a-zA-Z_][a-zA-Z0-9_]*(?::(?:[^{}]|\{[^{}]*\})+)?\})/',
             $template,
             -1,
             PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY,
         ) ?: [];
 
         foreach ($parts as $part) {
-            if (preg_match('/^\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([^{}]+))?\}$/', $part, $m) === 1) {
+            if (preg_match('/^\{([a-zA-Z_][a-zA-Z0-9_]*)(?::((?:[^{}]|\{[^{}]*\})+))?\}$/', $part, $m) === 1) {
                 $names[] = $m[1];
                 $pattern .= '(?P<' . $m[1] . '>' . ($m[2] ?? '[^/]+') . ')';
             } else {

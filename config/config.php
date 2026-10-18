@@ -5,15 +5,22 @@ declare(strict_types=1);
 /**
  * Application configuration.
  *
- * This file is the committed baseline — edit it with your *production* values
- * (real MSSQL, SAML, real LDAP). For a machine that can't run those (local dev
- * with no MSSQL/LDAP/SSO), drop a `config/config.local.php` next to this file
- * returning only the keys you want to override; it is git-ignored and deep-
- * merged over the values below. See `config/config.local.php.example`.
+ * This file is the committed, hardened baseline shared by everyone. Don't put
+ * machine-specific values or secrets here, and don't edit it on a server.
+ *
+ * Each machine has a git-ignored `config/config.local.php` returning only the
+ * keys it changes; it is deep-merged over the values below:
+ *
+ *   production / test servers   copy config/config.local.php.production-example
+ *                               (database, IdP, origins, secrets)
+ *   developer machines          copy config/config.local.php.example
+ *                               (sqlite, fake LDAP, debug)
+ *
+ * Check a server's effective config with `php bin/console config:check`.
  */
 $config = [
     // When true, 500 responses include the exception message. Never in
-    // production (BSI CON.10.A10); enable it in config.local.php only.
+    // production (BSI CON.10.A10); enable it on developer machines only.
     'debug' => false,
 
     /**
@@ -38,7 +45,7 @@ $config = [
      */
     'cors' => [
         'allowed_origins' => [], // e.g. ['https://app.example.com']
-        'allowed_methods' => ['GET', 'POST', 'OPTIONS'],
+        'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
         'allowed_headers' => null, // null = reflect Access-Control-Request-Headers
         'allow_credentials' => false, // the API uses bearer tokens, not cookies
         'max_age' => 600,
@@ -142,7 +149,7 @@ $config = [
 
         'ldap' => [
             // Development mode: authenticate against `users` from config, no
-            // LDAP server. Only ever enable it in config.local.php.
+            // LDAP server. Developer machines only (config:check flags it).
             'fake' => false,
             'users' => [],
 
@@ -201,6 +208,27 @@ $config = [
     ],
 
     /**
+     * Position-based roles (see src/Auth/OrgTreeRoleResolver.php).
+     *
+     * The IdP says who someone is and which posting they hold, as the identity
+     * attribute `posting_attribute` (the SAML attribute name / lower-cased
+     * LDAP attribute). Roles come from the org tree for that posting and are
+     * re-read on every request.
+     *
+     * `source`: 'org_tree' — a user without a posting has no roles (fail
+     * closed: the IdP cannot grant roles). 'provider' — such a user keeps the
+     * IdP's roles (development only).
+     *
+     * `tables` overrides the table names (default dbo.org_tree,
+     * dbo.role_assignments, dbo.roles on MSSQL; unqualified on sqlite).
+     */
+    'roles' => [
+        'source' => 'org_tree',
+        'posting_attribute' => 'posting_id',
+        'tables' => [],
+    ],
+
+    /**
      * Inward (service-to-service) authentication: OAuth2 client-credentials.
      *
      * A client POSTs its id + secret to /oauth/token and receives a short-lived
@@ -223,15 +251,16 @@ $config = [
 ];
 
 /**
- * Deep-merge an optional, git-ignored local overlay over the baseline above.
+ * Deep-merge the machine's git-ignored overlay over the baseline above.
  * Associative arrays are merged key-by-key (recursively); any other value
- * (scalars and list arrays such as `allowed_origins` or the `users` map)
- * replaces the baseline wholesale. This lets a dev machine override only what
- * it needs (e.g. the database driver) without copying the whole file.
+ * (scalars and list arrays such as `allowed_origins`) replaces the baseline
+ * wholesale. So a machine lists only what differs, without copying the file.
  */
 $localConfig = __DIR__ . '/config.local.php';
 
-if (is_file($localConfig)) {
+// The test runner defines BAPERSBW_BASELINE_CONFIG so tests see the same
+// config on every machine, whatever its config.local.php says.
+if (is_file($localConfig) && !defined('BAPERSBW_BASELINE_CONFIG')) {
     $deepMerge = static function (array $base, array $over) use (&$deepMerge): array {
         foreach ($over as $key => $value) {
             if (

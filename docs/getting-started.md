@@ -38,7 +38,7 @@ config `base_path` (or the `BASE_PATH` env var), e.g. `'/foo/ws/public'`.
 
 **No URL Rewrite available?** You don't need it — set
 `'base_path' => '/foo/ws/public/index.php'` and route requests through the
-script directly: `…/foo/ws/public/index.php/users/5/show`.
+script directly: `…/foo/ws/public/index.php/users/5`.
 
 Try it:
 
@@ -59,11 +59,12 @@ You can run and test the whole service on a machine that has **no MSSQL server,
 no real LDAP directory and no SAML IdP** — and still clone the same repo onto the
 production IIS box unchanged. Two mechanisms make this work:
 
-1. **A git-ignored config overlay.** `config/config.php` is the committed
-   baseline you edit with *production* values. Drop a `config/config.local.php`
-   next to it returning only the keys you want to override; it is deep-merged
-   over the baseline and **git-ignored**, so it never follows the repo to prod.
-   Copy the template to get going:
+1. **A git-ignored config overlay.** `config/config.php` is the committed,
+   hardened baseline; nobody edits it per machine. Each machine has a
+   `config/config.local.php` returning only the keys it changes; it is
+   deep-merged over the baseline and **git-ignored**. Developers start from
+   the dev template, servers from `config.local.php.production-example`
+   (see [Deployment](deployment.md)):
 
    ```bash
    cp config/config.local.php.example config/config.local.php
@@ -87,8 +88,8 @@ php -d extension=pdo_sqlite -S 127.0.0.1:8080 -t public               # serve
 ```
 
 Then `devuser` / `secret` logs you in at `/login`, and the OAuth endpoints work
-against the sqlite file. On the production clone you leave `config.local.php` out
-entirely and edit `config/config.php` instead — see [Deployment](deployment.md).
+against the sqlite file. A server's `config.local.php` is created from the
+production example instead; see [Deployment](deployment.md).
 
 ## Test
 

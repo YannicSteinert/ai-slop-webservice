@@ -1,0 +1,8 @@
+# One line ending for everyone (Windows and Linux machines, IIS and CI):
+# files are stored and checked out with LF. Avoids whole-file diffs and
+# merge conflicts that are only line endings.
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary

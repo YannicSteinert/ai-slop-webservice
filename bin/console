@@ -11,7 +11,10 @@ declare(strict_types=1);
  *   php bin/console migrate:status     show each migration and whether it ran
  *   php bin/console oauth:client:create "<name>" [redirect_uri ...]          register a confidential client
  *   php bin/console oauth:client:create:public "<name>" <redirect_uri ...>   register a public (PKCE, no secret) client
+ *   php bin/console oauth:client:list                                        list clients and their redirect URIs
+ *   php bin/console oauth:client:delete <client_id>                          remove a client, revoking its tokens
  *   php bin/console oauth:purge        delete expired OAuth tokens and throttle counters
+ *   php bin/console config:check       production readiness of this machine's config (exit 1 on errors)
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
@@ -19,6 +22,7 @@ declare(strict_types=1);
 
 use bapersbw\Auth\RateLimiter;
 use bapersbw\Auth\TokenStore;
+use bapersbw\Config\ConfigCheck;
 use bapersbw\Database\Connection;
 use bapersbw\Database\Migrator;
 use bapersbw\Logging\LoggerFactory;
@@ -83,6 +87,58 @@ switch ($command) {
         echo "  client_id:     {$client['client_id']}\n";
         echo "  redirect_uris: " . implode(', ', $redirectUris) . "\n";
         break;
+
+    case 'oauth:client:list':
+        foreach ((new TokenStore($connection))->listClients() as $client) {
+            printf(
+                "%s  %-7s  %s\n    %s\n",
+                $client['client_id'],
+                $client['public'] ? 'public' : 'secret',
+                $client['name'],
+                $client['redirect_uris'] === [] ? '(no redirect URIs)' : implode("\n    ", $client['redirect_uris']),
+            );
+        }
+        break;
+
+    case 'oauth:client:delete':
+        $clientId = trim((string) ($argv[2] ?? ''));
+        if ($clientId === '') {
+            fwrite(STDERR, "Usage: php bin/console oauth:client:delete <client_id>\n");
+            exit(1);
+        }
+        if (!(new TokenStore($connection))->deleteClient($clientId)) {
+            fwrite(STDERR, "No client [$clientId].\n");
+            exit(1);
+        }
+        echo "Client {$clientId} deleted; its tokens are revoked.\n";
+        break;
+
+    case 'config:check':
+        $issues = ConfigCheck::run($config);
+        foreach ($issues as $issue) {
+            printf("%-8s %s\n", strtoupper($issue['level']), $issue['message']);
+        }
+
+        // Things only this machine can answer.
+        $logDir = (string) ($config['logging']['dir'] ?? dirname(__DIR__) . '/storage/logs');
+        if (!is_dir($logDir) || !is_writable($logDir)) {
+            printf("%-8s %s\n", 'ERROR', "log directory {$logDir} is not writable (by this user).");
+            $issues[] = ['level' => 'error'];
+        }
+        try {
+            $pending = array_filter($migrator->status($discovered), static fn ($row) => !$row['applied']);
+            if ($pending !== []) {
+                printf("%-8s %s\n", 'ERROR', count($pending) . ' migration(s) pending: run php bin/console migrate.');
+                $issues[] = ['level' => 'error'];
+            }
+        } catch (\Throwable $e) {
+            printf("%-8s %s\n", 'ERROR', 'database not reachable: ' . $e->getMessage());
+            $issues[] = ['level' => 'error'];
+        }
+
+        $errors = count(array_filter($issues, static fn ($i) => $i['level'] === 'error'));
+        echo $errors === 0 ? "OK — no errors.\n" : "{$errors} error(s).\n";
+        exit($errors === 0 ? 0 : 1);
 
     case 'oauth:purge':
         // Delete expired OAuth tokens (for schedulers; MSSQL also self-purges

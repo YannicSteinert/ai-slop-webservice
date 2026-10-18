@@ -2,51 +2,141 @@
 
 declare(strict_types=1);
 
+use bapersbw\Attributes\AllowAnonymous;
+use bapersbw\Attributes\Route;
 use bapersbw\Auth\Identity;
+use bapersbw\Http\Request;
 use bapersbw\Testing\TestClient;
+use bapersbw\Webservice;
 
-/** The users routes are deny-by-default, so routing is exercised as a signed-in user. */
-function signed_in(): TestClient
+/**
+ * A test-only module, so the router is tested independently of the example
+ * modules (which change with the application).
+ */
+final class RoutingFixtureWebservice extends Webservice
 {
-    return client()->actingAs(new Identity('alice'));
+    #[Route('GET', '/')]
+    public function index(): array
+    {
+        return ['items' => [['id' => 1]]];
+    }
+
+    #[Route('POST', '/')]
+    public function store(Request $request): array
+    {
+        return ['name' => $request->input('name')];
+    }
+
+    #[Route('GET', '/{id}/show')]
+    public function show(int $id): array
+    {
+        return ['id' => $id];
+    }
+
+    #[Route('GET', '/{group_id}/members/{user_id}')]
+    public function member(int $group_id, int $user_id): array
+    {
+        return ['group_id' => $group_id, 'user_id' => $user_id];
+    }
+
+    #[Route('GET', '/code/{code:[A-Z]{2}\d+}')]
+    public function code(string $code): array
+    {
+        return ['code' => $code];
+    }
+
+    #[Route('GET', '/whoami')]
+    public function whoami(Identity $identity): array
+    {
+        return ['id' => $identity->id];
+    }
+
+    #[AllowAnonymous]
+    #[Route('GET', '/maybe')]
+    public function maybe(?Identity $identity): array
+    {
+        return ['signed_in' => $identity !== null];
+    }
+
+    #[AllowAnonymous]
+    #[Route('GET', '/must')]
+    public function must(Identity $identity): array
+    {
+        return ['id' => $identity->id];
+    }
 }
 
-test('GET /users returns the user list', function (): void {
-    signed_in()->get('/users')
-        ->assertOk()
-        ->assertJsonContains(['users' => [['id' => 1, 'name' => 'Ada Lovelace']]]);
+function routing_client(): TestClient
+{
+    $modules = (require dirname(__DIR__) . '/config/modules.php') + ['fixture' => RoutingFixtureWebservice::class];
+
+    return TestClient::create(test_config(), $modules);
+}
+
+/** The fixture routes are deny-by-default, so routing is exercised as a signed-in user. */
+function signed_in(): TestClient
+{
+    return routing_client()->actingAs(new Identity('alice'));
+}
+
+test('GET on the module root reaches its "/" route', function (): void {
+    signed_in()->get('/fixture')->assertOk()->assertJsonContains(['items' => [['id' => 1]]]);
 });
 
 test('single path parameter is bound and cast to int', function (): void {
-    signed_in()->get('/users/5/show')
-        ->assertOk()
-        ->assertJsonContains(['id' => 5, 'name' => 'Ada Lovelace']);
+    signed_in()->get('/fixture/5/show')->assertOk()->assertJsonContains(['id' => 5]);
 });
 
 test('a non-integer int parameter is rejected with 400', function (): void {
-    signed_in()->get('/users/abc/show')->assertStatus(400);
+    signed_in()->get('/fixture/abc/show')->assertStatus(400);
 });
 
 test('multiple path parameters are bound in order', function (): void {
-    signed_in()->get('/users/7/members/42')
-        ->assertOk()
-        ->assertJsonContains(['group_id' => 7, 'user_id' => 42]);
+    signed_in()->get('/fixture/7/members/42')->assertOk()->assertJsonContains(['group_id' => 7, 'user_id' => 42]);
+});
+
+test('a regex constraint (with braces) limits what a parameter matches', function (): void {
+    signed_in()->get('/fixture/code/AB12')->assertOk()->assertJsonContains(['code' => 'AB12']);
+    signed_in()->get('/fixture/code/ab12')->assertStatus(404);
 });
 
 test('POST body is available to the handler', function (): void {
-    signed_in()->post('/users', ['name' => 'Grace Hopper'])
-        ->assertStatus(201)
-        ->assertJsonContains(['name' => 'Grace Hopper']);
+    signed_in()->post('/fixture', ['name' => 'Grace Hopper'])->assertOk()->assertJsonContains(['name' => 'Grace Hopper']);
+});
+
+test('the caller is injected by an Identity parameter', function (): void {
+    signed_in()->get('/fixture/whoami')->assertOk()->assertJsonContains(['id' => 'alice']);
+});
+
+test('a nullable Identity on an anonymous route is null for anonymous callers', function (): void {
+    routing_client()->get('/fixture/maybe')->assertOk()->assertJsonContains(['signed_in' => false]);
+    signed_in()->get('/fixture/maybe')->assertOk()->assertJsonContains(['signed_in' => true]);
+});
+
+test('a required Identity on an anonymous route answers 401 for anonymous callers', function (): void {
+    routing_client()->get('/fixture/must')->assertStatus(401);
 });
 
 test('unknown module is a 404', function (): void {
-    client()->get('/nope')->assertStatus(404);
+    routing_client()->get('/nope')->assertStatus(404);
 });
 
 test('unknown route in a known module is a 404', function (): void {
-    signed_in()->get('/users/5/unknown')->assertStatus(404);
+    signed_in()->get('/fixture/5/unknown')->assertStatus(404);
 });
 
 test('wrong method is a 405', function (): void {
-    signed_in()->delete('/users/5/show')->assertStatus(405);
+    signed_in()->delete('/fixture/5/show')->assertStatus(405);
+});
+
+test('the base path is only stripped at a segment boundary', function (): void {
+    $_SERVER['REQUEST_URI'] = '/apiX/users';
+    $_SERVER['SCRIPT_NAME'] = '/api/index.php';
+    try {
+        assert_same('/apiX/users', Request::fromGlobals()->path);
+        $_SERVER['REQUEST_URI'] = '/api/users';
+        assert_same('/users', Request::fromGlobals()->path);
+    } finally {
+        unset($_SERVER['REQUEST_URI'], $_SERVER['SCRIPT_NAME']);
+    }
 });

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace bapersbw;
 
+use bapersbw\Auth\Identity;
 use bapersbw\Container\Container;
 use bapersbw\Http\Request;
 use bapersbw\Http\Response;
@@ -12,6 +13,9 @@ use bapersbw\Http\Response;
  * Base class every module's webservice derives from. Carries the per-request
  * context and offers small response helpers. Routes are declared with #[Route]
  * attributes on the subclass's methods.
+ *
+ * The caller is available as {@see identity()}, or by declaring an
+ * `Identity $identity` handler parameter.
  */
 abstract class Webservice
 {
@@ -23,6 +27,14 @@ abstract class Webservice
     {
         $this->request = $request;
         $this->container = $container;
+    }
+
+    /** The authenticated caller (user or client), or null on an anonymous route. */
+    protected function identity(): ?Identity
+    {
+        $identity = $this->request->attribute('identity');
+
+        return $identity instanceof Identity ? $identity : null;
     }
 
     protected function json(mixed $data, int $status = 200): Response

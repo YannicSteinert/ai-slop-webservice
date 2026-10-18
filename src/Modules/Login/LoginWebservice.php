@@ -9,7 +9,9 @@ use bapersbw\Attributes\Route;
 use bapersbw\Auth\AuthManager;
 use bapersbw\Auth\Identity;
 use bapersbw\Auth\RateLimiter;
+use bapersbw\Auth\SamlLoginProvider;
 use bapersbw\Auth\SessionGuard;
+use bapersbw\Auth\TokenStore;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
@@ -24,7 +26,10 @@ use Psr\Log\NullLogger;
  *
  *   GET  /login                       begin login with the default provider
  *   POST /login/logout                end the login session
+ *   GET  /login/logout                same, for a front-end navigating here; returns to
+ *                                     ?post_logout_redirect_uri if registered for ?client_id
  *   GET  /login/whoami                the bearer token's identity (401 if none)
+ *   GET  /login/saml/metadata         SAML SP metadata (to register this service at the IdP)
  *   GET  /login/{provider}            begin login with a named provider
  *   POST /login/{provider}/callback   complete login (LDAP form / SAML ACS) -> login session
  *
@@ -48,6 +53,7 @@ final class LoginWebservice extends Webservice
         private readonly AuthManager $auth,
         private readonly SessionGuard $guard,
         private readonly RateLimiter $limiter,
+        private readonly TokenStore $tokens,
         ?SecurityLogger $logger = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
@@ -62,11 +68,40 @@ final class LoginWebservice extends Webservice
     #[Route('POST', '/logout')]
     public function logout(): Response
     {
+        $this->endLoginSession();
+
+        return $this->ok(['logged_out' => true]);
+    }
+
+    /**
+     * Browser logout for front-ends on another origin (like OIDC RP-initiated
+     * logout): the app navigates here top-level, so the SameSite=Lax login
+     * cookie is sent, and is redirected back to `post_logout_redirect_uri` if
+     * that URI is registered for `client_id`. Unregistered targets get JSON,
+     * never a redirect (no open redirect, BSI CON.10.A4).
+     *
+     * A GET because a cross-site POST would not carry the Lax cookie; the
+     * worst a forged request can do is log someone out.
+     */
+    #[Route('GET', '/logout')]
+    public function browserLogout(): Response
+    {
+        $this->endLoginSession();
+
+        $clientId = (string) $this->request->query('client_id', '');
+        $target = (string) $this->request->query('post_logout_redirect_uri', '');
+        if ($clientId !== '' && $target !== '' && $this->tokens->redirectUriAllowed($clientId, $target)) {
+            return $this->redirect($target);
+        }
+
+        return $this->ok(['logged_out' => true]);
+    }
+
+    private function endLoginSession(): void
+    {
         $identity = $this->guard->user();
         $this->guard->logout();
         $this->logger->info('User logged out', ['subject' => $identity?->id]);
-
-        return $this->ok(['logged_out' => true]);
     }
 
     #[Route('GET', '/whoami')]
@@ -78,6 +113,18 @@ final class LoginWebservice extends Webservice
         }
 
         return $this->ok(['identity' => $identity]);
+    }
+
+    /** SP metadata for registering this service at the IdP. */
+    #[Route('GET', '/saml/metadata')]
+    public function samlMetadata(): Response
+    {
+        $saml = $this->auth->provider('saml');
+        if (!$saml instanceof SamlLoginProvider) {
+            throw new HttpException(404, 'SAML is not enabled.');
+        }
+
+        return $saml->metadata();
     }
 
     #[Route('GET', '/{provider}')]
@@ -136,9 +183,16 @@ final class LoginWebservice extends Webservice
         // or the session timeout; API access needs an OAuth token.
         $returnTo = $this->safeReturnTo();
 
-        return $returnTo !== null
+        $response = $returnTo !== null
             ? $this->redirect($returnTo)
             : $this->ok(['authenticated' => true, 'identity' => $identity]);
+
+        // The AuthnRequest it answered is spent.
+        if ($login instanceof SamlLoginProvider) {
+            $response->withHeader('Set-Cookie', $login->forgetRequestCookie($this->request));
+        }
+
+        return $response;
     }
 
     /**

@@ -7,16 +7,16 @@ Routing happens in two stages, both in [`Router`](../src/Routing/Router.php):
 2. **Attribute matching** — the remaining path is matched against that class's
    `#[Route]` methods.
 
-So `GET /users/5/show` → module `users` → `UsersWebservice` → match `/5/show`
-against its routes → `show(int $user_id)` with `$user_id = 5`.
+So `GET /users/5` → module `users` → `UsersWebservice` → match `/5`
+against its routes → `show(int $id)` with `$id = 5`.
 
 ## Declaring routes
 
 Put the [`#[Route]`](../src/Attributes/Route.php) attribute on a public method:
 
 ```php
-#[Route('GET', '/{user_id}/show')]
-public function show(int $user_id): Response { ... }
+#[Route('GET', '/{id:\d+}')]
+public function show(int $id): User { ... }
 ```
 
 - First argument: the HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, …).
@@ -45,8 +45,9 @@ public function show(int $id): Response { ... }
 Add a regex after a colon to constrain a parameter:
 
 ```php
-#[Route('GET', '/{id:\d+}')]        // only matches digits
-#[Route('GET', '/{slug:[a-z-]+}')]  // lowercase + hyphens
+#[Route('GET', '/{id:\d+}')]              // only matches digits
+#[Route('GET', '/{slug:[a-z-]+}')]        // lowercase + hyphens
+#[Route('GET', '/{code:[A-Z]{2}\d{4}}')]  // quantifiers in braces work too
 ```
 
 Without a constraint a parameter matches any single segment (`[^/]+`).
@@ -60,7 +61,7 @@ Fully supported; they bind by name, in any order:
 public function member(int $group_id, int $user_id): Response { ... }
 ```
 
-`GET /users/7/members/42` → `member(7, 42)`.
+`GET /groups/7/members/42` → `member(7, 42)`.
 
 ## How arguments are bound
 
@@ -68,12 +69,24 @@ When the Kernel invokes a handler it fills each parameter, in order, from the
 first source that applies ([`Kernel::resolveArguments()`](../src/Kernel.php)):
 
 1. **A path parameter of the same name** — cast to the declared scalar type
-   (`int`, `float`, `bool`; otherwise left as string).
+   (`int`, `float`, `bool`; otherwise left as string). A value that isn't of
+   that type is a `400`, never coerced.
 2. **The `Request`** — if a parameter is type-hinted `Request`.
-3. **A container service** — any other class type hint is resolved from the
+3. **The caller** — a parameter type-hinted `Identity` gets the authenticated
+   identity. Declared `?Identity` it is `null` for an anonymous caller (on an
+   `#[AllowAnonymous]` route); declared `Identity` the request is a `401`.
+4. **A container service** — any other class type hint is resolved from the
    [container](architecture.md#the-dependency-container).
-4. **A default value** — if the parameter has one.
-5. **`null`** — as a last resort.
+5. **A default value** — if the parameter has one.
+6. **`null`** — as a last resort.
+
+```php
+#[Route('GET', '/mine')]
+public function mine(Identity $identity): array
+{
+    return $this->documents->forOwner($identity->id);
+}
+```
 
 ```php
 use bapersbw\Http\Request;
@@ -94,7 +107,12 @@ public function addNote(int $id, Request $request): Response
 |---|---|
 | a `Response` | sent as-is |
 | `null` | `204 No Content` |
-| anything else (array, object, scalar) | `200` JSON of that value |
+| an entity / list of entities | `200` JSON of their public fields, keys in `snake_case`, dates ISO 8601 |
+| anything else (array, scalar, `JsonSerializable`) | `200` JSON of that value |
+
+Use `created($entity)` for `201`. Throw `HttpException(404, '…')` for not
+found and `ValidationException` for invalid input (`422` with per-field
+`errors`).
 
 Prefer the base-class helpers for clarity: `ok()`, `created()`, `json()`,
 `noContent()`, `redirect()`.
@@ -145,8 +163,8 @@ attributes bag.
 | `withAttribute($key, $value)` | a copy with one attribute added |
 
 The Kernel uses the attribute bag to carry request-scoped state the handler and
-policies can read — notably `request_id`, the resolved `identity`, and the
-`session`.
+policies can read: `request_id`, the resolved `identity` (or none), and `route`
+(the `RouteMatch`: handler and raw path parameters).
 
 JSON bodies are parsed automatically when `Content-Type: application/json`;
 otherwise `$_POST` form fields are used.

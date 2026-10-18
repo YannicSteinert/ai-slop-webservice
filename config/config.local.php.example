@@ -12,7 +12,8 @@ declare(strict_types=1);
  * it for a machine with NO MSSQL, NO real LDAP, NO SAML/SSO and NO HTTPS:
  * a sqlite file database and a fake LDAP login (devuser / secret).
  *
- * NEVER copy this file (or a config.local.php) onto a production server.
+ * Developer machines only. Servers start from
+ * `config.local.php.production-example` instead.
  */
 return [
     'debug' => true,
@@ -47,6 +48,14 @@ return [
                 ],
             ],
         ],
+    ],
+
+    // The fake users have no posting in the org tree, so keep the roles listed
+    // above. To try position-based roles, give a fake user an attribute
+    // 'posting_id' => '42', fill the org tables (see docs/authorization.md) and
+    // remove this.
+    'roles' => [
+        'source' => 'provider',
     ],
 
     // Front-end origin(s) you run locally (Vite default shown).

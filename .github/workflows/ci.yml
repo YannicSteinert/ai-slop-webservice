@@ -1,0 +1,33 @@
+# Runs on every push and pull request: the same `composer check` every
+# developer runs locally, plus a dependency vulnerability audit.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: dom, json, openssl, pdo, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+
+      - name: Validate composer.json / composer.lock
+        run: composer validate --no-check-publish
+
+      - name: Install (vendor/ is committed; this verifies it matches the lock)
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Lint + tests
+        run: composer check
+
+      - name: Security audit of dependencies
+        run: composer audit

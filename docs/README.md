@@ -1,8 +1,10 @@
 # Developer Documentation
 
-Welcome. This is a small, module-based PHP web service framework. Every feature
-area is a **module**: a self-contained API with its own routes, data access and
-migrations — think one microservice per module, all served by one app.
+Welcome. This is the organisation's **central API**: one PHP service that all
+React front-ends talk to. Users sign in at the organisation's IdP (SAML);
+what they may do follows from their **posting in the org structure**. Every
+feature area is a **module**: a self-contained API with its own routes, data
+access, policies and migrations, which one developer can own.
 
 If you only read one page, read **[Creating a Webservice](creating-a-webservice.md)** —
 it walks through building a new module end to end.
@@ -19,8 +21,12 @@ it walks through building a new module end to end.
 8. [Migrations](migrations.md) — module-owned schema changes + the console
 9. [Logging](logging.md) — PSR-3 logging and where it happens
 10. [Testing](testing.md) — the `TestClient` and the test runner
-11. [Deployment](deployment.md) — production checklist (config, migrations, web root)
-12. [Security & BSI](security.md) — how the BSI IT-Grundschutz requirements (CON.10, APP.3.1) are met
+11. [Front-end Integration](frontend-integration.md) — connecting a React app: login, tokens, errors, logout
+12. [Deployment](deployment.md) — production checklist (config, migrations, web root)
+13. [Security & BSI](security.md) — how the BSI IT-Grundschutz requirements (CON.10, APP.3.1) are met
+
+Working in the team (branches, reviews, ownership, conventions):
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## The 60-second mental model
 
@@ -28,7 +34,7 @@ A request flows through one object, the **Kernel**:
 
 ```
 Request → Kernel
-   1. resolve the identity   (bearer token only; roles re-read)
+   1. resolve the identity   (bearer token only; roles re-read from the org tree)
    2. route                  (module → attribute route)
    3. enforce policies        (#[Authorize] via the Gate; none = must be authenticated)
    4. invoke the handler      (bind args from the path + container)

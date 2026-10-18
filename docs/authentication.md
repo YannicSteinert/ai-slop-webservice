@@ -40,11 +40,16 @@ new Identity(
 Helpers: `hasRole($role)`, `attribute($name)` (first value of a multi-valued
 attribute), `toArray()`/`fromArray()` (used to store it in the session).
 
-In a handler or policy, read the current identity from the request:
+In a handler, declare it as a parameter, or ask the base class:
 
 ```php
-$identity = $this->request->attribute('identity');   // ?Identity
+public function mine(Identity $identity): array { ... }  // 401 if nobody is signed in
+$identity = $this->identity();                           // ?Identity
 ```
+
+In a policy: `$request->attribute('identity')`. The identity's `roles` are the
+**current** ones from the org tree, not the ones from login (see
+[Position-based roles](authorization.md#position-based-roles)).
 
 ## Outward login (the Login module)
 
@@ -59,7 +64,9 @@ and the SAML/LDAP mechanics in the providers.
 | `GET /login/{provider}` | begin login with a named provider (`ldap`, `saml`) |
 | `POST /login/{provider}/callback` | complete login (LDAP form / SAML ACS) → establish the login session |
 | `POST /login/logout` | end the login session |
+| `GET /login/logout?client_id=…&post_logout_redirect_uri=…` | same, for a front-end navigating here top-level; redirects back if the URI is registered for the client |
 | `GET /login/whoami` | the bearer token's identity (401 if none) |
+| `GET /login/saml/metadata` | this service's SAML SP metadata, to register it at the IdP |
 
 On success the callback calls `SessionGuard::login($identity)`, which rotates the
 session id and stores the identity. If the login started from `/oauth/authorize`
@@ -295,6 +302,13 @@ Refresh tokens are **rotated**: each use returns a new one and invalidates the
 old. The new one keeps the **original expiry**, so a login lasts at most
 `refresh_ttl` however often it's refreshed (BSI CON.10.A3).
 
+**Replay detection** (RFC 9700): all tokens descended from one login (one
+authorization code) form a *family*. A spent refresh token or a spent code
+presented again means it was copied, so the **whole family is revoked** and
+logged as a security event (`OAuth token family revoked`). A front-end must
+therefore never refresh twice in parallel; see
+[Front-end Integration](frontend-integration.md#3-keep-the-tokens-memory--refresh).
+
 ### Ending a token (logout for API clients)
 
 ```bash
@@ -303,8 +317,17 @@ curl -u <id>:<secret> -X POST http://localhost:8080/oauth/revoke -d 'token=<acce
 ```
 
 A client can only revoke its own tokens. Public clients send `client_id` in the
-body instead of Basic auth. On logout, an app should revoke its refresh token
-(and access token) and call `POST /login/logout` to end the login session.
+body instead of Basic auth. Revoking any token of a login ends the whole
+login (its family): access and refresh tokens. On logout, an app revokes its
+refresh token and then sends the browser to `GET /login/logout` to end the
+shared login session too.
+
+Managing clients:
+
+```bash
+php bin/console oauth:client:list              # id, public/secret, name, redirect URIs
+php bin/console oauth:client:delete <client_id> # e.g. an app is retired; revokes its tokens
+```
 
 ### Client-credentials flow (service-to-service)
 

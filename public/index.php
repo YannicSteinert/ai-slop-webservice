@@ -12,7 +12,7 @@ $modules = require dirname(__DIR__) . '/config/modules.php';
 
 $app = new Application($config, $modules);
 
-// Register policies against custom logic as they are implemented, e.g.:
-// $app->gate()->register('users.view', new ViewUsersPolicy());
+// Policies are registered by the modules that own them (ProvidesPolicies),
+// not here. See docs/authorization.md.
 
 $app->handle(Request::fromGlobals((string) ($config['base_path'] ?? '')))->send();
