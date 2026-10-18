@@ -14,8 +14,13 @@ use bapersbw\Modules\Users\UsersWebservice;
  * {@see bapersbw\Webservice}. This is the heart of expandability.
  */
 return [
-    'users' => UsersWebservice::class,
+    // Platform (PlatformModule): central sign-in, tokens, users' roles.
+    // Mounted in every deployment; no scope needed.
     'login' => LoginWebservice::class,
     'oauth' => OAuthWebservice::class,
     'org' => OrgWebservice::class,
+
+    // App modules: one complete API per front-end, each able to run on its
+    // own (config modules.enabled picks which ones a deployment serves).
+    'users' => UsersWebservice::class,
 ];

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace bapersbw\Auth;
 
 use bapersbw\Database\Connection;
+use InvalidArgumentException;
+use LogicException;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -26,6 +28,12 @@ use Psr\Log\NullLogger;
  * spent refresh token or authorization code presented again revokes the
  * family, so a stolen token is worth at most one use before everything dies.
  *
+ * Scopes (RFC 6749 §3.3): each client has `allowed_scopes`; a code or token
+ * carries the scopes granted to it, at most the allowed ones, and keeps them
+ * across refresh. The Kernel requires the scope named after a module to call
+ * it (see docs/authorization.md). Scope lists are space-delimited in the
+ * database, as on the wire.
+ *
  * All tokens/codes are stored only as SHA-256 hashes; `expires_at` is a unix
  * timestamp. Clients live in `oauth_clients`; the schema is owned by the OAuth
  * module. The HTTP endpoints (OAuthWebservice) are thin wrappers over this.
@@ -36,6 +44,9 @@ final class TokenStore
     private const CLIENTS = 'oauth_clients';
     private const CODES = 'oauth_auth_codes';
     private const REFRESH = 'oauth_refresh_tokens';
+
+    /** A scope is a module name ("documents"), optionally refined ("documents.read"). */
+    private const SCOPE_PATTERN = '/^[a-z0-9][a-z0-9_.:-]{0,99}$/';
 
     private readonly LoggerInterface $logger;
 
@@ -55,16 +66,17 @@ final class TokenStore
      * Register a client. Returns the credentials (secret shown once).
      *
      * @param list<string> $redirectUris allowed redirect URIs (for auth-code)
+     * @param list<string> $scopes       scopes the client may be granted (module names)
      * @return array{client_id: string, client_secret: string}
      */
-    public function createClient(string $name, array $redirectUris = []): array
+    public function createClient(string $name, array $redirectUris = [], array $scopes = []): array
     {
         $clientId = bin2hex(random_bytes(16));
         $secret = bin2hex(random_bytes(32));
 
         $this->db->execute(
-            'INSERT INTO ' . self::CLIENTS . ' (client_id, name, secret_hash, redirect_uris) VALUES (?, ?, ?, ?)',
-            [$clientId, $name, password_hash($secret, PASSWORD_DEFAULT), json_encode(array_values($redirectUris))],
+            'INSERT INTO ' . self::CLIENTS . ' (client_id, name, secret_hash, redirect_uris, allowed_scopes) VALUES (?, ?, ?, ?, ?)',
+            [$clientId, $name, password_hash($secret, PASSWORD_DEFAULT), json_encode(array_values($redirectUris)), $this->formatScopes($scopes)],
         );
 
         return ['client_id' => $clientId, 'client_secret' => $secret];
@@ -77,15 +89,16 @@ final class TokenStore
      * Marked by an empty secret_hash, which can never match a real hash.
      *
      * @param list<string> $redirectUris
+     * @param list<string> $scopes
      * @return array{client_id: string}
      */
-    public function createPublicClient(string $name, array $redirectUris = []): array
+    public function createPublicClient(string $name, array $redirectUris = [], array $scopes = []): array
     {
         $clientId = bin2hex(random_bytes(16));
 
         $this->db->execute(
-            'INSERT INTO ' . self::CLIENTS . ' (client_id, name, secret_hash, redirect_uris) VALUES (?, ?, ?, ?)',
-            [$clientId, $name, '', json_encode(array_values($redirectUris))],
+            'INSERT INTO ' . self::CLIENTS . ' (client_id, name, secret_hash, redirect_uris, allowed_scopes) VALUES (?, ?, ?, ?, ?)',
+            [$clientId, $name, '', json_encode(array_values($redirectUris)), $this->formatScopes($scopes)],
         );
 
         return ['client_id' => $clientId];
@@ -132,21 +145,73 @@ final class TokenStore
         return is_array($allowed) && in_array($redirectUri, $allowed, true);
     }
 
+    /**
+     * Replace the scopes a client may be granted. Takes effect on the next
+     * request: tokens already issued lose any scope removed here (see
+     * {@see validate()}). Returns false if the client is unknown.
+     *
+     * @param list<string> $scopes
+     */
+    public function setAllowedScopes(string $clientId, array $scopes): bool
+    {
+        if (!$this->clientExists($clientId)) {
+            return false;
+        }
+
+        $this->db->execute(
+            'UPDATE ' . self::CLIENTS . ' SET allowed_scopes = ? WHERE client_id = ?',
+            [$this->formatScopes($scopes), $clientId],
+        );
+
+        return true;
+    }
+
+    /** @return list<string> */
+    public function allowedScopes(string $clientId): array
+    {
+        $row = $this->db->selectOne('SELECT allowed_scopes FROM ' . self::CLIENTS . ' WHERE client_id = ?', [$clientId]);
+
+        return $this->parseScopes($row['allowed_scopes'] ?? null) ?? [];
+    }
+
+    /**
+     * The scopes to grant for a request's `scope` parameter: all the client's
+     * allowed scopes when it asks for none, else exactly those asked for, or
+     * null (→ invalid_scope) if it asks for one it is not allowed.
+     *
+     * @return list<string>|null
+     */
+    public function grantableScopes(string $clientId, ?string $requested): ?array
+    {
+        $allowed = $this->allowedScopes($clientId);
+        $asked = preg_split('/\s+/', trim((string) $requested), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if ($asked === []) {
+            return $allowed;
+        }
+
+        return array_diff($asked, $allowed) === [] ? array_values(array_unique($asked)) : null;
+    }
+
     // ---- Authorization codes (authorize endpoint) --------------------------
 
-    /** Create a single-use authorization code and return the raw value. */
+    /**
+     * Create a single-use authorization code and return the raw value.
+     *
+     * @param list<string>|null $scopes granted scopes; null = all the client's allowed scopes
+     */
     public function createAuthCode(
         string $clientId,
         string $redirectUri,
         Identity $user,
         ?string $codeChallenge,
         ?string $codeChallengeMethod,
+        ?array $scopes = null,
     ): string {
         $raw = bin2hex(random_bytes(32));
 
         $this->db->execute(
-            'INSERT INTO ' . self::CODES . ' (code_hash, client_id, redirect_uri, principal, code_challenge, code_challenge_method, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO ' . self::CODES . ' (code_hash, client_id, redirect_uri, principal, code_challenge, code_challenge_method, expires_at, scope)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             [
                 $this->hash($raw),
                 $clientId,
@@ -155,6 +220,7 @@ final class TokenStore
                 $codeChallenge,
                 $codeChallenge !== null ? ($codeChallengeMethod ?: 'S256') : null,
                 time() + $this->codeTtl,
+                $this->formatScopes($this->checkGrant($clientId, $scopes)),
             ],
         );
 
@@ -163,24 +229,29 @@ final class TokenStore
 
     // ---- Token endpoint grants ---------------------------------------------
 
-    /** client_credentials: a token identifying the client itself (no refresh). */
-    public function issueClientToken(string $clientId): array
+    /**
+     * client_credentials: a token identifying the client itself (no refresh).
+     *
+     * @param list<string>|null $scopes granted scopes; null = all the client's allowed scopes
+     * @return array{access_token: string, token_type: string, expires_in: int, scope: string}
+     */
+    public function issueClientToken(string $clientId, ?array $scopes = null): array
     {
         $identity = new Identity(id: $clientId, type: Identity::TYPE_CLIENT, provider: 'oauth2');
 
-        return $this->issueTokens($clientId, $identity, withRefresh: false);
+        return $this->issueTokens($clientId, $identity, $this->checkGrant($clientId, $scopes), withRefresh: false);
     }
 
     /**
      * authorization_code: validate + consume the code (single use), verifying
      * the client, redirect_uri and PKCE, then issue user tokens.
      *
-     * @return array{access_token: string, token_type: string, expires_in: int, refresh_token: string}|null
+     * @return array{access_token: string, token_type: string, expires_in: int, scope: string, refresh_token: string}|null
      */
     public function redeemAuthCode(string $code, string $clientId, string $redirectUri, ?string $codeVerifier): ?array
     {
         $row = $this->db->selectOne(
-            'SELECT client_id, redirect_uri, principal, code_challenge, code_challenge_method, expires_at, family_id
+            'SELECT client_id, redirect_uri, principal, code_challenge, code_challenge_method, expires_at, family_id, scope
              FROM ' . self::CODES . ' WHERE code_hash = ?',
             [$this->hash($code)],
         );
@@ -215,18 +286,21 @@ final class TokenStore
 
         $data = json_decode((string) $row['principal'], true);
 
-        return is_array($data) ? $this->issueTokens($clientId, Identity::fromArray($data), withRefresh: true, family: $family) : null;
+        return is_array($data)
+            ? $this->issueTokens($clientId, Identity::fromArray($data), $this->storedScopes($row['scope'], $clientId), withRefresh: true, family: $family)
+            : null;
     }
 
     /**
      * refresh_token: rotate the refresh token (single use) for a fresh pair.
+     * The new tokens carry the scopes of the login they continue, unchanged.
      *
-     * @return array{access_token: string, token_type: string, expires_in: int, refresh_token: string}|null
+     * @return array{access_token: string, token_type: string, expires_in: int, scope: string, refresh_token: string}|null
      */
     public function refresh(string $refreshToken, string $clientId): ?array
     {
         $row = $this->db->selectOne(
-            'SELECT client_id, principal, expires_at, family_id FROM ' . self::REFRESH . ' WHERE token_hash = ?',
+            'SELECT client_id, principal, expires_at, family_id, scope FROM ' . self::REFRESH . ' WHERE token_hash = ?',
             [$this->hash($refreshToken)],
         );
         if ($row === null) {
@@ -259,6 +333,7 @@ final class TokenStore
             ? $this->issueTokens(
                 $clientId,
                 Identity::fromArray($data),
+                $this->storedScopes($row['scope'], $clientId),
                 withRefresh: true,
                 refreshExpiresAt: (int) $row['expires_at'],
                 family: ($row['family_id'] ?? null) !== null ? (string) $row['family_id'] : null,
@@ -323,24 +398,34 @@ final class TokenStore
         return $this->db->execute('DELETE FROM ' . self::CLIENTS . ' WHERE client_id = ?', [$clientId]) === 1;
     }
 
-    /** @return list<array{client_id: string, name: string, public: bool, redirect_uris: list<string>}> */
+    /** @return list<array{client_id: string, name: string, public: bool, redirect_uris: list<string>, scopes: list<string>}> */
     public function listClients(): array
     {
-        return array_map(static fn (array $row) => [
+        return array_map(fn (array $row) => [
             'client_id' => (string) $row['client_id'],
             'name' => (string) $row['name'],
             'public' => (string) $row['secret_hash'] === '',
             'redirect_uris' => (array) (json_decode((string) $row['redirect_uris'], true) ?: []),
-        ], $this->db->select('SELECT client_id, name, secret_hash, redirect_uris FROM ' . self::CLIENTS . ' ORDER BY name'));
+            'scopes' => $this->parseScopes($row['allowed_scopes']) ?? [],
+        ], $this->db->select('SELECT client_id, name, secret_hash, redirect_uris, allowed_scopes FROM ' . self::CLIENTS . ' ORDER BY name'));
     }
 
     // ---- Resource server ---------------------------------------------------
 
-    /** Resolve a raw access token to its identity (user or client), or null. */
+    /**
+     * Resolve a raw access token to its identity (user or client), or null.
+     *
+     * The identity carries the token's scopes, cut down to what its client is
+     * allowed now: removing a scope from a client takes effect on the next
+     * request, like a withdrawn role. (A token from before scopes existed has
+     * none stored and gets the client's allowed scopes.)
+     */
     public function validate(string $rawToken): ?Identity
     {
         $row = $this->db->selectOne(
-            'SELECT principal FROM ' . self::ACCESS . ' WHERE token_hash = ? AND expires_at > ?',
+            'SELECT t.principal, t.scope, c.allowed_scopes FROM ' . self::ACCESS . ' t
+             JOIN ' . self::CLIENTS . ' c ON c.client_id = t.client_id
+             WHERE t.token_hash = ? AND t.expires_at > ?',
             [$this->hash($rawToken), time()],
         );
         if ($row === null) {
@@ -348,8 +433,14 @@ final class TokenStore
         }
 
         $data = json_decode((string) $row['principal'], true);
+        if (!is_array($data)) {
+            return null;
+        }
 
-        return is_array($data) ? Identity::fromArray($data) : null;
+        $allowed = $this->parseScopes($row['allowed_scopes']) ?? [];
+        $granted = $this->parseScopes($row['scope']) ?? $allowed;
+
+        return Identity::fromArray($data)->withScopes(array_values(array_intersect($granted, $allowed)));
     }
 
     // ---- Housekeeping ------------------------------------------------------
@@ -367,11 +458,13 @@ final class TokenStore
     // ---- Internals ---------------------------------------------------------
 
     /**
-     * @return array{access_token: string, token_type: string, expires_in: int, refresh_token?: string}
+     * @param list<string> $scopes
+     * @return array{access_token: string, token_type: string, expires_in: int, scope: string, refresh_token?: string}
      */
     private function issueTokens(
         string $clientId,
         Identity $identity,
+        array $scopes,
         bool $withRefresh,
         ?int $refreshExpiresAt = null,
         ?string $family = null,
@@ -381,19 +474,20 @@ final class TokenStore
             $family ??= bin2hex(random_bytes(16));
         }
 
+        $scope = $this->formatScopes($scopes);
         $access = bin2hex(random_bytes(32));
         $this->db->execute(
-            'INSERT INTO ' . self::ACCESS . ' (token_hash, client_id, principal, expires_at, family_id) VALUES (?, ?, ?, ?, ?)',
-            [$this->hash($access), $clientId, json_encode($identity->toArray()), time() + $this->ttl, $family],
+            'INSERT INTO ' . self::ACCESS . ' (token_hash, client_id, principal, expires_at, family_id, scope) VALUES (?, ?, ?, ?, ?, ?)',
+            [$this->hash($access), $clientId, json_encode($identity->toArray()), time() + $this->ttl, $family, $scope],
         );
 
-        $result = ['access_token' => $access, 'token_type' => 'Bearer', 'expires_in' => $this->ttl];
+        $result = ['access_token' => $access, 'token_type' => 'Bearer', 'expires_in' => $this->ttl, 'scope' => $scope];
 
         if ($withRefresh) {
             $refresh = bin2hex(random_bytes(32));
             $this->db->execute(
-                'INSERT INTO ' . self::REFRESH . ' (token_hash, client_id, principal, expires_at, family_id) VALUES (?, ?, ?, ?, ?)',
-                [$this->hash($refresh), $clientId, json_encode($identity->toArray()), $refreshExpiresAt ?? time() + $this->refreshTtl, $family],
+                'INSERT INTO ' . self::REFRESH . ' (token_hash, client_id, principal, expires_at, family_id, scope) VALUES (?, ?, ?, ?, ?, ?)',
+                [$this->hash($refresh), $clientId, json_encode($identity->toArray()), $refreshExpiresAt ?? time() + $this->refreshTtl, $family, $scope],
             );
             $result['refresh_token'] = $refresh;
         }
@@ -419,6 +513,67 @@ final class TokenStore
         $computed = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
 
         return hash_equals($challenge, $computed);
+    }
+
+    /**
+     * The scopes to issue: the client's allowed ones for null, else $scopes,
+     * which must be among them (the endpoints check first, via grantableScopes()).
+     *
+     * @param list<string>|null $scopes
+     * @return list<string>
+     */
+    private function checkGrant(string $clientId, ?array $scopes): array
+    {
+        $allowed = $this->allowedScopes($clientId);
+        if ($scopes === null) {
+            return $allowed;
+        }
+
+        $extra = array_diff($scopes, $allowed);
+        if ($extra !== []) {
+            throw new LogicException("Client [$clientId] is not allowed scope(s): " . implode(' ', $extra));
+        }
+
+        return array_values(array_unique($scopes));
+    }
+
+    /**
+     * Scopes stored on a code or refresh token. One from before scopes existed
+     * (NULL) gets the client's allowed scopes.
+     *
+     * @return list<string>
+     */
+    private function storedScopes(mixed $stored, string $clientId): array
+    {
+        return $this->parseScopes($stored) ?? $this->allowedScopes($clientId);
+    }
+
+    /**
+     * Parse a stored, space-delimited scope list; null for NULL (not set).
+     *
+     * @return list<string>|null
+     */
+    private function parseScopes(mixed $value): ?array
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return preg_split('/\s+/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+
+    /** @param list<string> $scopes */
+    private function formatScopes(array $scopes): string
+    {
+        foreach ($scopes as $scope) {
+            if (!is_string($scope) || preg_match(self::SCOPE_PATTERN, $scope) !== 1) {
+                throw new InvalidArgumentException(
+                    'Invalid scope [' . (is_string($scope) ? $scope : gettype($scope)) . ']: use lowercase module names such as "documents".',
+                );
+            }
+        }
+
+        return implode(' ', array_values(array_unique($scopes)));
     }
 
     private function hash(string $raw): string

@@ -15,6 +15,7 @@ use bapersbw\Auth\TokenStore;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\PlatformModule;
 use bapersbw\Webservice;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -43,7 +44,7 @@ use Psr\Log\NullLogger;
  * Literal routes are declared before "{provider}" so they win on match.
  */
 #[AllowAnonymous]
-final class LoginWebservice extends Webservice
+final class LoginWebservice extends Webservice implements PlatformModule
 {
     private const THROTTLE = 'login';
 

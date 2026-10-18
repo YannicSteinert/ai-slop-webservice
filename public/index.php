@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 use bapersbw\Application;
 use bapersbw\Http\Request;
+use bapersbw\ModuleMap;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 $config = require dirname(__DIR__) . '/config/config.php';
-$modules = require dirname(__DIR__) . '/config/modules.php';
+$modules = ModuleMap::load($config); // platform + this deployment's app modules
 
 $app = new Application($config, $modules);
 

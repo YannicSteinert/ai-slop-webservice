@@ -68,6 +68,7 @@ final class Router
                 $parameters,
                 $route['policies'],
                 $route['anonymous'],
+                strtolower($module),
             );
         }
 

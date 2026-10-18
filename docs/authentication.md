@@ -221,7 +221,9 @@ database-stored, **short-lived** access tokens. Three grants are supported:
 | `client_credentials` | a service acting as **itself** | the client |
 | `refresh_token` | renewing without re-authorizing | (same as the code's user) |
 
-There are no scopes/roles — a valid token simply identifies the principal.
+A token identifies the principal **and** carries the **scopes** its client was
+granted. The user's roles say what the *person* may do; the scopes say which
+modules the *app* may call (see [Scopes](#scopes-which-modules-an-app-may-call)).
 
 Pieces:
 
@@ -243,17 +245,20 @@ Pieces:
     'ttl' => 900,             // access token lifetime (seconds)
     'code_ttl' => 300,        // authorization code lifetime
     'refresh_ttl' => 1209600, // maximum login lifetime via refresh tokens (14 days)
+    'require_module_scope' => true, // a token needs the module's scope to call it
 ],
 ```
 
-Run `php bin/console migrate`, then register a client. Two kinds:
+Run `php bin/console migrate`, then register a client with the scopes it needs
+(`--scopes=…`, comma-separated module names; without it the client can call no
+module). Two kinds:
 
 **Confidential** — a server-side client that can keep a secret (shown once,
 stored hashed). Can use any grant.
 
 ```bash
-php bin/console oauth:client:create "Onboarding App" https://app.example/callback
-#   client_id:     7f3c…   client_secret: a19e…
+php bin/console oauth:client:create "Onboarding App" https://app.example/callback --scopes=users,documents
+#   client_id:     7f3c…   client_secret: a19e…   scopes: users documents
 ```
 
 **Public** — a browser app (SPA: Vue/React/…) that *cannot* keep a secret. It
@@ -263,7 +268,7 @@ public client is marked internally by an empty `secret_hash`, which can never
 match a real one.
 
 ```bash
-php bin/console oauth:client:create:public "Vite SPA" http://localhost:5173/callback
+php bin/console oauth:client:create:public "Vite SPA" http://localhost:5173/callback --scopes=users
 #   client_id:     416b…   (no secret)
 ```
 
@@ -277,6 +282,7 @@ is in `config` → `cors.allowed_origins`.
 ```
 1. GET /oauth/authorize?response_type=code&client_id=…&redirect_uri=…
         &state=…&code_challenge=…&code_challenge_method=S256
+        [&scope=users%20documents]
    → if no session: 302 to /login?return_to=… (user logs in via SAML/LDAP,
      then is redirected back here)
    → 302 to <redirect_uri>?code=…&state=…
@@ -284,7 +290,7 @@ is in `config` → `cors.allowed_origins`.
 2. POST /oauth/token            (confidential: Authorization: Basic id:secret;
                                  public: client_id in the body, no secret)
      grant_type=authorization_code&code=…&redirect_uri=…&code_verifier=…
-   → { "access_token", "token_type":"Bearer", "expires_in", "refresh_token" }
+   → { "access_token", "token_type":"Bearer", "expires_in", "scope", "refresh_token" }
 ```
 
 - `redirect_uri` must **exactly match** one registered for the client.
@@ -300,7 +306,8 @@ curl -u <id>:<secret> -X POST http://localhost:8080/oauth/token \
 
 Refresh tokens are **rotated**: each use returns a new one and invalidates the
 old. The new one keeps the **original expiry**, so a login lasts at most
-`refresh_ttl` however often it's refreshed (BSI CON.10.A3).
+`refresh_ttl` however often it's refreshed (BSI CON.10.A3), and the **original
+scope**: a `scope` sent with a refresh is ignored, so a refresh never widens a login.
 
 **Replay detection** (RFC 9700): all tokens descended from one login (one
 authorization code) form a *family*. A spent refresh token or a spent code
@@ -325,24 +332,65 @@ shared login session too.
 Managing clients:
 
 ```bash
-php bin/console oauth:client:list              # id, public/secret, name, redirect URIs
-php bin/console oauth:client:delete <client_id> # e.g. an app is retired; revokes its tokens
+php bin/console oauth:client:list                     # id, public/secret, name, scopes, redirect URIs
+php bin/console oauth:client:scopes <client_id> onboarding,documents  # replace the allowed scopes ("" = none)
+php bin/console oauth:client:delete <client_id>        # e.g. an app is retired; revokes its tokens
 ```
 
 ### Client-credentials flow (service-to-service)
 
 ```bash
 curl -u <id>:<secret> -X POST http://localhost:8080/oauth/token \
-     -d 'grant_type=client_credentials'
-# → { "access_token", "token_type":"Bearer", "expires_in":900 }   (no refresh)
+     -d 'grant_type=client_credentials&scope=users'
+# → { "access_token", "token_type":"Bearer", "expires_in":900, "scope":"users" }   (no refresh)
 curl -H 'Authorization: Bearer <token>' http://localhost:8080/users
 ```
 
 The token identifies the **client** (`type: client`).
 
+### Scopes: which modules an app may call
+
+Each registered client (one per front-end app, one per calling service) has a
+list of **allowed scopes**, and every code and token stores the scopes
+**granted** to it. The convention is **scope = module name**: the URL segment
+from `config/modules.php` (`users`, `documents`, `org`, …).
+
+- **Asking**: `/oauth/authorize` and `grant_type=client_credentials` take an
+  optional `scope` (space-delimited, `scope=users documents`). Without it the
+  client gets **all** its allowed scopes. Asking for one it is not allowed is an
+  error, `invalid_scope` (a redirect with `?error=invalid_scope` from
+  `/authorize`, 400 from `/token`), never a silent cut.
+- **Answer**: the token response always has `scope`, the granted list
+  (`""` if none). `GET /login/whoami` shows it too, as `identity.scopes`.
+- **Refresh** keeps the scope unchanged (see above).
+- **Enforced** by the Kernel on every non-anonymous route: a token may call
+  `/documents/…` only if it carries `documents`; otherwise **403**, logged as
+  `Authorization denied: token lacks scope …`. Anonymous and platform routes (`/login`,
+  `/oauth`, `/org`) need no scope. Routes can require more with
+  `#[Authorize('scope', '…')]`; see [Authorization](authorization.md#scopes).
+- **Changing** a client's scopes (`oauth:client:scopes`): a **removed** scope
+  stops working for its tokens on the next request (the token's scopes are cut
+  down to the client's current ones on every call). An **added** scope only
+  reaches new logins; the users of that app get it at their next login.
+- Tokens issued before migration `M0005_AddScopes` have no stored scope and
+  are held to their client's allowed scopes, until they expire.
+
+**Rolling out** (first deploy with M0005): existing clients have **no** allowed
+scopes, so their tokens get 403 from every module. Before or right after
+`migrate`, give each client its scopes:
+
+```bash
+php bin/console oauth:client:list
+php bin/console oauth:client:scopes <client_id> onboarding,documents
+```
+
+`oauth2.require_module_scope => false` turns the module rule off as an
+emergency switch; `config:check` reports it as an error.
+
 ### Errors, expiry & cleanup
 
 - OAuth-style errors: `invalid_client` (401), `invalid_grant` (400),
+  `invalid_scope` (400, or redirected from `/authorize`),
   `unsupported_grant_type` (400), `slow_down` (429 + `Retry-After`, after too
   many failures); `/authorize` redirects recoverable errors back to a valid
   `redirect_uri` with `?error=…&state=…`.

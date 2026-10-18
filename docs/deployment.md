@@ -13,6 +13,41 @@ php bin/console config:check                       # must say "OK — no errors.
 The app boots without a database (the connection is lazy), but every
 authenticated request needs it (tokens, roles).
 
+## Deployment models
+
+The code base holds the **platform** (Login, OAuth, Org: sign-in, tokens,
+users' roles) and one **app module** per front-end. Each app module is a
+complete API for its front-end and needs nothing but the platform, so the same
+code can be deployed two ways, chosen per server with `modules.enabled` in
+`config.local.php`:
+
+| | Central API (default) | A module on its own |
+|---|---|---|
+| config | `'modules' => ['enabled' => null]` | `'modules' => ['enabled' => ['onboarding']]` |
+| serves | the platform + every app module | the platform + that module |
+| URLs | `/login`, `/oauth`, `/org`, `/onboarding/…`, `/documents/…` | `/login`, `/oauth`, `/org`, `/onboarding/…` |
+| migrations | all modules' | the platform's + that module's |
+| use it for | the normal case: all front-ends, one service | a front-end that must be isolated (own server, own network zone, own release cycle, separate data) |
+
+The URLs are the same in both, so a front-end moves between them by changing
+its API base URL. What a standalone instance has **of its own**:
+
+- **its own database** (or schema): its own OAuth clients (register the app
+  there), tokens and throttling. The org tables must exist there too, filled by
+  the same HR/IAM sync, or roles are empty.
+- **its own SAML service provider**: a separate `sp.entityId` / ACS URL, so
+  register it at the IdP (`/login/saml/metadata`). Users still sign in at the
+  same IdP, so single sign-on keeps working.
+- its own login session: being signed in at the central API doesn't carry over;
+  with IdP SSO users won't notice.
+
+Pointing a standalone instance at the central database instead is possible
+(shared clients and tokens), but then both must run the same code version, and
+migrations must only run from one of them.
+
+`modules.enabled` with a name that isn't in `config/modules.php` stops the app
+at boot. The platform modules are always mounted, whether listed or not.
+
 ## 1. Server prerequisites
 
 - [ ] **PHP 8.3+**.

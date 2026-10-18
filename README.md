@@ -10,9 +10,12 @@ of its React front-ends.
   roles come from the org tree for that posting, re-read on every request.
 - **Deny by default**: every route needs a bearer token unless it is marked
   `#[AllowAnonymous]`; finer rules are policies.
-- **Modules**: each API area (`users`, `onboarding`, …) is a self-contained
-  folder with its own routes, entities, SQL, policies, migrations and tests,
-  owned by one developer.
+- **One module per front-end**: each app module (`onboarding`, `documents`, …)
+  is the complete API for one React app: its own routes, entities, SQL,
+  policies, migrations and tests, owned by one developer. Sign-in, tokens and
+  roles are handled centrally by the platform modules (`login`, `oauth`, `org`).
+- **Central or standalone**: one server serves every module, or a module runs
+  on its own (platform + it) with the same URLs (`modules.enabled`).
 - Hardened along BSI IT-Grundschutz CON.10 / APP.3.1 ([docs/security.md](docs/security.md)).
 - Two runtime dependencies (`onelogin/php-saml`, `psr/log`); `vendor/` is committed.
 

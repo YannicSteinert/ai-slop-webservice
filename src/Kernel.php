@@ -15,6 +15,7 @@ use bapersbw\Exceptions\ValidationException;
 use bapersbw\Http\Request;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\ModuleMap;
 use bapersbw\Policy\Gate;
 use bapersbw\Routing\RouteMatch;
 use bapersbw\Routing\Router;
@@ -30,7 +31,8 @@ use Throwable;
  *      and refresh its roles from the source of truth;
  *   2. route to a module + attribute route (stored as the `route` attribute);
  *   3. enforce the route's #[Authorize] policies — or, when it has none and is
- *      not #[AllowAnonymous], require an authenticated identity (deny by default);
+ *      not #[AllowAnonymous], require an authenticated identity (deny by default) —
+ *      and require the token's scope for the module (scope = module name);
  *   4. invoke the handler, binding arguments from the path and container;
  *   5. normalise the result and any HttpException into a Response, and stamp
  *      the security and CORS headers on it;
@@ -250,6 +252,36 @@ final class Kernel
                     : new HttpException(401, 'Authentication required.', ['WWW-Authenticate' => 'Bearer']);
             }
         }
+
+        $this->enforceModuleScope($match, $request);
+    }
+
+    /**
+     * Scope = module name: a token may call a module only if its client was
+     * granted the scope named after it ("documents" for /documents/…). Roles
+     * limit the user; this limits the app. Anonymous routes and platform
+     * modules (login, oauth, org) need no scope. Switched off with oauth2.require_module_scope = false.
+     */
+    private function enforceModuleScope(RouteMatch $match, Request $request): void
+    {
+        $identity = $request->attribute('identity');
+        if ($match->anonymous
+            || ModuleMap::isPlatform($match->webserviceClass) // sign-in, tokens, the user's roles: any app
+            || !$identity instanceof Identity
+            || !($this->config['oauth2']['require_module_scope'] ?? true)
+            || $identity->hasScope($match->module)
+        ) {
+            return;
+        }
+
+        $this->security()->warning('Authorization denied: token lacks scope {scope}', [
+            'request_id' => $request->attribute('request_id'),
+            'scope' => $match->module,
+            'subject' => $identity->id,
+            'path' => $request->path,
+        ]);
+
+        throw new HttpException(403, 'Forbidden.');
     }
 
     private function dispatch(RouteMatch $match, Request $request): Response

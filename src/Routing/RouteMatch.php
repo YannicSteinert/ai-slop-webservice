@@ -24,6 +24,7 @@ final class RouteMatch
         public readonly array $parameters,
         public readonly array $policies,
         public readonly bool $anonymous = false,
+        public readonly string $module = '', // the URL segment from the module map, lowercase
     ) {
     }
 }

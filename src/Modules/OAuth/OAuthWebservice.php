@@ -12,6 +12,7 @@ use bapersbw\Auth\SessionGuard;
 use bapersbw\Auth\TokenStore;
 use bapersbw\Http\Response;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\PlatformModule;
 use bapersbw\Webservice;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -28,6 +29,11 @@ use Psr\Log\NullLogger;
  *                             grant_type=refresh_token
  *   POST /oauth/revoke      end an access or refresh token (RFC 7009)
  *
+ * Scopes: /authorize and client_credentials accept `scope` (space-delimited
+ * module names). Without it the client gets all its allowed scopes; asking for
+ * one it is not allowed is `invalid_scope`. The token response names the
+ * granted `scope`; refreshing keeps it unchanged.
+ *
  * Client authentication on /token accepts HTTP Basic (client_id:client_secret)
  * or the same pair in the body. PKCE is mandatory for public clients and, when
  * used, must be S256 ("plain" is refused).
@@ -37,7 +43,7 @@ use Psr\Log\NullLogger;
  * grants are throttled per client and per address (BSI APP.3.1.A1/A7).
  */
 #[AllowAnonymous]
-final class OAuthWebservice extends Webservice
+final class OAuthWebservice extends Webservice implements PlatformModule
 {
     private const THROTTLE = 'token';
 
@@ -94,6 +100,17 @@ final class OAuthWebservice extends Webservice
             ]));
         }
 
+        // At most the client's allowed scopes; asking for more is an error
+        // rather than a silent cut, so a misconfigured app notices at once.
+        $scopes = $this->tokens->grantableScopes($clientId, $this->nullIfEmpty($this->request->query('scope')));
+        if ($scopes === null) {
+            return $this->redirect($this->appendQuery($redirectUri, [
+                'error' => 'invalid_scope',
+                'error_description' => 'scope not allowed for this client',
+                'state' => $state,
+            ]));
+        }
+
         // Require a logged-in human (established by SAML/LDAP → login session).
         $identity = $this->session->user();
         if (!$identity instanceof Identity || $identity->type !== Identity::TYPE_USER) {
@@ -109,12 +126,14 @@ final class OAuthWebservice extends Webservice
             $identity,
             $codeChallenge,
             $codeChallenge !== null ? 'S256' : null,
+            $scopes,
         );
 
         $this->logger->info('OAuth code issued for client {client}', [
             'request_id' => $this->request->attribute('request_id'),
             'client' => $clientId,
             'subject' => $identity->id,
+            'scope' => implode(' ', $scopes),
         ]);
 
         return $this->redirect($this->appendQuery($redirectUri, ['code' => $code, 'state' => $state]));
@@ -144,8 +163,17 @@ final class OAuthWebservice extends Webservice
             return $this->json(['error' => 'unauthorized_client'], 400);
         }
 
+        $scopes = null;
+        if ($grant === 'client_credentials') {
+            $scopes = $this->tokens->grantableScopes($clientId, $this->nullIfEmpty($this->request->input('scope')));
+            if ($scopes === null) {
+                return $this->json(['error' => 'invalid_scope'], 400);
+            }
+        }
+
+        // A refresh keeps the login's scopes; a `scope` sent with it is ignored.
         $result = match ($grant) {
-            'client_credentials' => $this->tokens->issueClientToken($clientId),
+            'client_credentials' => $this->tokens->issueClientToken($clientId, $scopes),
             'authorization_code' => $this->tokens->redeemAuthCode(
                 (string) $this->request->input('code', ''),
                 $clientId,

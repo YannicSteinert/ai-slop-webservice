@@ -208,6 +208,17 @@ $config = [
     ],
 
     /**
+     * Which app modules this deployment serves (see src/ModuleMap.php).
+     * null = all of config/modules.php: the central API for every front-end.
+     * A list = only those, e.g. ['onboarding'] to run one front-end's API on
+     * its own server. The platform modules (login, oauth, org) are always
+     * mounted, and only the mounted modules' migrations run.
+     */
+    'modules' => [
+        'enabled' => null,
+    ],
+
+    /**
      * Position-based roles (see src/Auth/OrgTreeRoleResolver.php).
      *
      * The IdP says who someone is and which posting they hold, as the identity
@@ -236,7 +247,7 @@ $config = [
      * token lifetime in seconds — keep it short.
      *
      * Clients live in the oauth_clients table. Create one with:
-     *   php bin/console oauth:client:create "My Service" https://app/callback
+     *   php bin/console oauth:client:create "My Service" https://app/callback --scopes=users
      *
      * Supports grant_type = client_credentials | authorization_code (with PKCE)
      * | refresh_token.
@@ -247,6 +258,10 @@ $config = [
         // Maximum lifetime of a user login via OAuth (seconds, 14 days): refresh
         // tokens rotate but keep this original expiry (BSI CON.10.A3).
         'refresh_ttl' => 1209600,
+        // Scope = module name: a token reaches /documents/… only if its client
+        // was granted the "documents" scope (oauth:client:create --scopes=…).
+        // Leave on; switching it off lets every app call every module.
+        'require_module_scope' => true,
     ],
 ];
 

@@ -13,6 +13,10 @@ use JsonSerializable;
  *   - "user"   — a human, authenticated outward via SAML or LDAP (session);
  *   - "client" — a calling service, authenticated inward via OAuth2 (token).
  *
+ * `scopes` are the OAuth2 scopes of the token the request came with, already
+ * cut down to what its client is allowed now (see TokenStore::validate());
+ * null for an identity that did not come from a token (the login session).
+ *
  * It is a plain value object so it can be stored in the session (via
  * {@see toArray()}) or returned as JSON (a reduced view, see jsonSerialize()).
  */
@@ -24,6 +28,7 @@ final class Identity implements JsonSerializable
     /**
      * @param list<string>         $roles
      * @param array<string, mixed> $attributes Raw provider attributes.
+     * @param list<string>|null    $scopes     Token scopes; null = not from a token.
      */
     public function __construct(
         public readonly string $id,
@@ -32,7 +37,27 @@ final class Identity implements JsonSerializable
         public readonly array $roles = [],
         public readonly array $attributes = [],
         public readonly ?string $provider = null,
+        public readonly ?array $scopes = null,
     ) {
+    }
+
+    public function hasScope(string $scope): bool
+    {
+        return in_array($scope, $this->scopes ?? [], true);
+    }
+
+    /** @param list<string> $scopes */
+    public function withScopes(array $scopes): self
+    {
+        return new self(
+            id: $this->id,
+            type: $this->type,
+            displayName: $this->displayName,
+            roles: $this->roles,
+            attributes: $this->attributes,
+            provider: $this->provider,
+            scopes: $scopes,
+        );
     }
 
     public function hasRole(string $role): bool
@@ -50,6 +75,7 @@ final class Identity implements JsonSerializable
             roles: $roles,
             attributes: $this->attributes,
             provider: $this->provider,
+            scopes: $this->scopes,
         );
     }
 
@@ -61,7 +87,12 @@ final class Identity implements JsonSerializable
         return is_array($value) ? ($value[0] ?? $default) : $value;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * What is stored (session, token principal). Scopes are left out: they
+     * belong to the token, which stores them in its own column.
+     *
+     * @return array<string, mixed>
+     */
     public function toArray(): array
     {
         return [
@@ -102,6 +133,6 @@ final class Identity implements JsonSerializable
             'display_name' => $this->displayName,
             'roles' => $this->roles,
             'provider' => $this->provider,
-        ];
+        ] + ($this->scopes !== null ? ['scopes' => $this->scopes] : []);
     }
 }

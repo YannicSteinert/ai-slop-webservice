@@ -5,6 +5,34 @@ entity, a repository, a policy, routes with validation, a migration and tests.
 Every module follows this same shape. The [`users`](../src/Modules/Users/)
 module is the reference implementation; when in doubt, copy it.
 
+## Platform and app modules
+
+```
+            ┌──────────────── platform (always mounted, no scope needed) ─────────────────┐
+            │  login: sign-in at the IdP   oauth: tokens   org: the user's posting + roles  │
+            └───────────────────────────────▲──────────────────────────────────────────────┘
+                                            │ Identity (who, roles) on every request
+     ┌──────────────────┬───────────────────┴───┬──────────────────────┐
+  onboarding/        documents/             products/      …   one app module per front-end:
+  (React app A)      (React app B)          (React app C)        a complete API for that app
+```
+
+- An **app module** is the complete API for one front-end: everything that app
+  needs except who the user is and what they may do. That comes from the
+  platform, as the `Identity` with its current roles, and as policies.
+- **No auth code in app modules.** They never look up users, check passwords or
+  read the org tree; they ask "is there an identity, does it have role X" via
+  `#[Authorize]` and policies.
+- **An app module stands on its own.** It may use the framework core (`src/`
+  outside `Modules/`) but never another module's classes or tables. Then it
+  can be deployed alone (platform + it,
+  [Deployment → deployment models](deployment.md#deployment-models)) and moved,
+  rewritten or retired without touching the others. `tests/standalone_test.php`
+  enforces this for every registered module: it boots each one with only the
+  platform, and fails if any module refers to another module's classes.
+- Data two apps both need belongs in one of them, exposed through its API to
+  that app only, or, if it is about people and organisation, in the platform.
+
 ## The shape of a module
 
 A module is a directory under `src/Modules/<Name>/`. Each class has **one job**:
@@ -362,8 +390,11 @@ See [Testing](testing.md).
 - [ ] `<Name>.php` entity (`final readonly`), `<Name>Repository.php` with all the SQL
 - [ ] object-level checks in `Policies/`, registered via `ProvidesPolicies`, named `<module>.<rule>`
 - [ ] `Migrations/M####_*.php` for sqlite and MSSQL
-- [ ] one line in `config/modules.php`
-- [ ] `tests/<name>_test.php`: at least 401/403, validation, and the happy path
+- [ ] one line in `config/modules.php` (under the app modules)
+- [ ] no `use bapersbw\Modules\<Other>\…` anywhere in the module, no other module's tables in its SQL
+- [ ] `tests/<name>_test.php`: at least 401/403, validation, and the happy path;
+      `TestClient::forModule('<name>')` boots it exactly as a standalone deployment would
+- [ ] the front-end's OAuth client gets the scope `<name>`
 - [ ] `composer check` passes
 
 No other file needs to change. That isolation is the point: a module is a

@@ -26,6 +26,16 @@ use bapersbw\Attributes\AllowAnonymous;
 public function health(): Response { ... }
 ```
 
+Two questions are asked on every call, and both must say yes:
+
+| | limits | comes from | checked by |
+|---|---|---|---|
+| **role** | the *user*: what this person may do | their posting in the org tree | your `#[Authorize]` policies |
+| **scope** | the *app*: which modules this front-end may call | the OAuth client's allowed scopes | the Kernel (scope = module name), plus `#[Authorize('scope', …)]` |
+
+So an admin using the onboarding app can't reach `/documents` through it unless
+that app was given the `documents` scope. See [Scopes](#scopes).
+
 Roles are re-read on every request from the **org tree** (see
 [Position-based roles](#position-based-roles) below), so a policy always sees
 the current roles, not the ones from login.
@@ -141,6 +151,47 @@ constrained by type and/or roles given as arguments:
 Arguments that equal `user`/`client` constrain the identity *type*; any other
 argument is treated as a required *role*.
 
+## Scopes
+
+Every access token carries the scopes its OAuth client was granted
+(`$identity->scopes`, `$identity->hasScope('documents')`), already cut down to
+what the client is allowed *now*. How clients get them and how apps ask for
+them: [Authentication → Scopes](authentication.md#scopes-which-modules-an-app-may-call).
+
+**Convention: scope = module name**, the URL segment in `config/modules.php`.
+The Kernel enforces it for you: **every non-anonymous route of a module requires
+the module's own scope**, after the route's policies have passed. A token
+without it gets **403** (`Authorization denied: token lacks scope documents` in
+the security log). A new module therefore needs nothing in code; the apps that
+should call it are given its scope:
+
+```bash
+php bin/console oauth:client:scopes <client_id> users,documents
+```
+
+A route that needs **another** module's scope as well (a `reports` route that
+reads documents), or a finer one a module chooses to define
+(`documents.write`), says so with the built-in `scope` policy
+([`ScopePolicy`](../src/Policy/ScopePolicy.php)); all listed scopes are required:
+
+```php
+#[Authorize('authenticated', 'user', 'reports.read')]   // the user's role
+#[Authorize('scope', 'documents')]                      // the app's scope, beyond `reports`
+#[Route('GET', '/documents-summary')]
+public function summary(): Response { ... }
+```
+
+Rules:
+
+- Scope names are lowercase: `[a-z0-9][a-z0-9_.:-]*`. Refinements are
+  `<module>.<what>`, like policy names.
+- Anonymous routes (`#[AllowAnonymous]`) and the platform modules (`/login`, `/oauth`, `/org`) need no scope: any app may sign in and read the user's roles.
+- `oauth2.require_module_scope => false` switches the module rule off (only as
+  an emergency during rollout; `config:check` flags it). `#[Authorize('scope', …)]`
+  stays enforced.
+- In tests, `TestClient::actingAs($identity)` grants the scopes of every booted
+  module; pass a list to test a denial: `actingAs($identity, ['users'])`.
+
 ## Position-based roles
 
 In this organisation, what someone may do follows from **the posting they hold**
@@ -213,6 +264,7 @@ data and the code: renaming one is a change to both.
   signed-in one.
 - The identity comes from the bearer token only; the login session cookie is
   never consulted, so there's nothing to forge cross-site (no CSRF tokens needed).
-- Enforcement lives in the Kernel's `enforcePolicies()`; policy *logic* lives in
+- Enforcement lives in the Kernel's `enforcePolicies()` (and
+  `enforceModuleScope()` for scopes); policy *logic* lives in
   your policy classes. Keep policies free of side effects — they answer a
   yes/no question.

@@ -1,9 +1,15 @@
 # Front-end Integration (React apps)
 
 This service is the **one central API** behind all of the organisation's
-front-ends. Each React app is a separate **OAuth2 public client** that signs
-its users in through the organisation's IdP and then calls the API with a
-bearer token. This page is everything a front-end developer needs.
+front-ends. Each React app has **its own module**, a complete API for that app
+(`/onboarding/…`), and is a separate **OAuth2 public client** whose scope is
+that module. Sign-in, tokens and the user's roles come from the shared
+**platform** (`/login`, `/oauth`, `/org`), the same for every app. This page is
+everything a front-end developer needs.
+
+An app's module can also be deployed **on its own** (platform + that module on
+a separate server, see [Deployment → deployment models](deployment.md#deployment-models)).
+The URLs are identical, so the app only changes `VITE_API_URL`.
 
 ```
  React app (app1.example.gov)              API (api.example.gov)                IdP (SAML)
@@ -23,13 +29,24 @@ times out (30 min idle, 8 h at most).
 ## 1. Register the app (once, by an API maintainer)
 
 Each app, **and each environment of it**, gets its own public client (no
-secret: a browser can't keep one; PKCE protects it instead):
+secret: a browser can't keep one; PKCE protects it instead), with the
+**scope** of its module. A scope is a module name, the first path segment:
+the onboarding app calls `/onboarding/…` and gets `onboarding`. Without its
+scope, every call to a module answers **403**, however many roles the user
+has. The platform (`/login`, `/oauth`, `/org/me`) needs no scope: every app
+may sign in and read the user's roles.
 
 ```bash
-php bin/console oauth:client:create:public "Onboarding (prod)" https://onboarding.example.gov/callback
-php bin/console oauth:client:create:public "Onboarding (dev)"  http://localhost:5173/callback
+php bin/console oauth:client:create:public "Onboarding (prod)" https://onboarding.example.gov/callback --scopes=onboarding
+php bin/console oauth:client:create:public "Onboarding (dev)"  http://localhost:5173/callback --scopes=onboarding
 php bin/console oauth:client:list
 ```
+
+Normally an app needs exactly one scope, its own module: if it needs data that
+lives in another module, that is a sign the data belongs in its own module (or
+in the platform). Exceptions are possible
+(`php bin/console oauth:client:scopes <client_id> onboarding,documents`); users
+get the new scope at their next sign-in.
 
 Then add the app's **origin** (`scheme://host[:port]`, no path) to
 `cors.allowed_origins` in that server's `config/config.local.php`. The
@@ -74,6 +91,7 @@ export async function login(returnTo = location.pathname) {
     state,
     code_challenge: challenge,
     code_challenge_method: 'S256',
+    scope: 'onboarding',  // optional: omit to get all the client's scopes
   }));
 }
 
@@ -99,8 +117,16 @@ export async function handleCallback(): Promise<string> {
 which is a CORS "simple request", so there is no preflight. The response:
 
 ```json
-{ "access_token": "…", "token_type": "Bearer", "expires_in": 900, "refresh_token": "…" }
+{ "access_token": "…", "token_type": "Bearer", "expires_in": 900, "scope": "onboarding", "refresh_token": "…" }
 ```
+
+**The `scope` parameter.** A space-separated list of module names. Leave it out
+and the token gets every scope the client was registered with; that is fine for
+most apps. Send it to ask for less, if a client was registered with several. Asking for a scope the client was not registered with does not narrow
+silently: the callback comes back with `?error=invalid_scope&state=…`, which
+`handleCallback()` above throws. The `scope` in the token response is what was
+granted; a refresh keeps it unchanged, so there's no point sending `scope` on
+refresh.
 
 ## 3. Keep the tokens: memory + refresh
 
@@ -188,7 +214,7 @@ await api('/users', { method: 'POST', body: JSON.stringify({ username: 'carol' }
 | `204` | no body | done |
 | `400` | malformed request (e.g. `/users/abc`) | bug in the app |
 | `401` | no or invalid token (`WWW-Authenticate: Bearer`) | sign in again |
-| `403` | signed in, but not allowed | show "no permission"; don't retry |
+| `403` | signed in, but not allowed: the user lacks a role, or the app lacks the module's scope | show "no permission"; don't retry |
 | `404` | not found (also used for things you may not know exist) | show not found |
 | `422` | validation failed: `{"error", "status", "errors": {"field": "message"}}` | show messages next to fields |
 | `429` | too many attempts, `Retry-After` header | wait |
@@ -206,6 +232,10 @@ const canEdit = me.roles.includes('users.admin');
 Roles come from the user's **posting in the org tree** and are re-read on every
 request, so `/org/me` is always current. Use them to show or hide UI. **The API
 enforces every rule itself**: hiding a button is convenience, not security.
+
+`/org/me` and `GET /login/whoami` need no scope. `whoami` also lists the
+token's `scopes`, i.e. which modules this app may call; handy when a 403 needs
+explaining.
 
 ## 6. Sign out
 
@@ -245,6 +275,7 @@ Two things stay signed in after this, by design:
 ## Checklist for a new front-end
 
 - [ ] one public client per app and environment; redirect URIs exact
+- [ ] the client has the scope of the app's own module (and only exceptionally more)
 - [ ] the app's origin is in `cors.allowed_origins` on each server
 - [ ] PKCE S256 and `state` checked on the callback
 - [ ] access token in memory, refresh token in `sessionStorage`, refresh behind one lock

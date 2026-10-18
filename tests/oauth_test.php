@@ -12,11 +12,14 @@ use bapersbw\Http\Request;
 // The OAuth flows run against a migrated in-memory sqlite database
 // (MSSQL is the production target; the migrations cover both).
 
-/** @return array{0: Application, 1: Session, 2: array{client_id:string,client_secret:string}} */
-function oauth_app(string $redirectUri = 'https://app.example/callback'): array
+/**
+ * @param list<string> $scopes the client's allowed scopes
+ * @return array{0: Application, 1: Session, 2: array{client_id:string,client_secret:string}}
+ */
+function oauth_app(string $redirectUri = 'https://app.example/callback', array $scopes = []): array
 {
     [$app, $session] = test_app();
-    $client = $app->container->get(TokenStore::class)->createClient('Test Client', [$redirectUri]);
+    $client = $app->container->get(TokenStore::class)->createClient('Test Client', [$redirectUri], $scopes);
 
     return [$app, $session, $client];
 }
@@ -35,18 +38,19 @@ function basic_header(array $client): string
 }
 
 /** Drive GET /oauth/authorize (with a logged-in user) and return the issued code. */
-function authorize_code(Application $app, Session $session, array $client, string $redirectUri, string $challenge): string
+function authorize_code(Application $app, Session $session, array $client, string $redirectUri, string $challenge, ?string $scope = null): string
 {
     $app->container->get(SessionGuard::class)->login(new Identity('alice', Identity::TYPE_USER, 'Alice'));
 
-    $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
+    $response = $app->handle(new Request('GET', '/oauth/authorize', query: array_filter([
         'response_type' => 'code',
         'client_id' => $client['client_id'],
         'redirect_uri' => $redirectUri,
         'state' => 'xyz',
         'code_challenge' => $challenge,
         'code_challenge_method' => 'S256',
-    ]));
+        'scope' => $scope,
+    ], static fn ($v) => $v !== null)));
 
     assert_same(302, $response->getStatus(), $response->getBody());
     $location = $response->getHeaders()['Location'] ?? '';
@@ -271,4 +275,183 @@ test('browser logout ends the login session and returns to a registered URI only
     ]));
     assert_same(200, $evil->getStatus(), 'no open redirect');
     assert_same(null, $guard->user());
+});
+
+// ---- Scopes: scope = module name; they limit the app, roles limit the user ----
+
+/** Log in through /authorize (+ PKCE) and redeem the code: the decoded token response. */
+function scoped_login(Application $app, Session $session, array $client, ?string $scope = null): array
+{
+    [$verifier, $challenge] = pkce_pair();
+    $code = authorize_code($app, $session, $client, 'https://app.example/callback', $challenge, $scope);
+
+    $token = $app->handle(new Request('POST', '/oauth/token', body: [
+        'grant_type' => 'authorization_code',
+        'code' => $code,
+        'redirect_uri' => 'https://app.example/callback',
+        'code_verifier' => $verifier,
+    ], headers: ['authorization' => basic_header($client)]));
+    assert_same(200, $token->getStatus(), $token->getBody());
+
+    return json_decode($token->getBody(), true);
+}
+
+/** Give alice (the user scoped_login() signs in) a users record, so /users/me answers 200. */
+function seed_alice(Application $app): void
+{
+    $app->container->get(\bapersbw\Modules\Users\UsersRepository::class)->add('alice');
+}
+
+function bearer_get(Application $app, string $path, string $accessToken): int
+{
+    return $app->handle(new Request('GET', $path, headers: ['authorization' => 'Bearer ' . $accessToken]))->getStatus();
+}
+
+test('a token with the module scope may call the module, and the response names the scope', function (): void {
+    [$app, $session, $client] = oauth_app(scopes: ['reports', 'users']);
+    seed_alice($app);
+
+    $tokens = scoped_login($app, $session, $client, 'users');
+
+    assert_same('users', $tokens['scope']);
+    assert_same(200, bearer_get($app, '/users/me', $tokens['access_token']));
+});
+
+test('a token without the module scope is denied with 403', function (): void {
+    [$app, $session, $client] = oauth_app(scopes: ['reports', 'users']);
+    seed_alice($app);
+
+    $tokens = scoped_login($app, $session, $client, 'reports');
+
+    assert_same(403, bearer_get($app, '/users/me', $tokens['access_token']), 'valid user, wrong app');
+    assert_same(200, bearer_get($app, '/login/whoami', $tokens['access_token']), 'anonymous routes need no scope');
+    assert_same(200, bearer_get($app, '/org/me', $tokens['access_token']), 'platform routes need no scope');
+});
+
+test('without a scope parameter a client gets all its allowed scopes', function (): void {
+    [$app, $session, $client] = oauth_app(scopes: ['reports', 'users']);
+
+    $tokens = scoped_login($app, $session, $client);
+
+    assert_same('reports users', $tokens['scope']);
+    $whoami = json_decode($app->handle(new Request('GET', '/login/whoami', headers: [
+        'authorization' => 'Bearer ' . $tokens['access_token'],
+    ]))->getBody(), true);
+    assert_same(['reports', 'users'], $whoami['identity']['scopes'] ?? null, 'whoami shows the granted scopes');
+});
+
+test('a client with no allowed scopes can call no app module, only the platform', function (): void {
+    [$app, $session, $client] = oauth_app();
+    seed_alice($app);
+
+    $tokens = scoped_login($app, $session, $client);
+
+    assert_same('', $tokens['scope']);
+    assert_same(403, bearer_get($app, '/users/me', $tokens['access_token']));
+    assert_same(200, bearer_get($app, '/org/me', $tokens['access_token']));
+});
+
+test('refreshing keeps the scope unchanged', function (): void {
+    [$app, $session, $client] = oauth_app(scopes: ['reports', 'users']);
+    $first = scoped_login($app, $session, $client, 'reports');
+
+    $response = $app->handle(new Request('POST', '/oauth/token', body: [
+        'grant_type' => 'refresh_token',
+        'refresh_token' => $first['refresh_token'],
+        'scope' => 'reports users', // a refresh cannot widen the login
+    ], headers: ['authorization' => basic_header($client)]));
+    assert_same(200, $response->getStatus(), $response->getBody());
+    $refreshed = json_decode($response->getBody(), true);
+
+    assert_same('reports', $refreshed['scope']);
+    assert_same(403, bearer_get($app, '/users/me', $refreshed['access_token']));
+
+    // ...and the next refresh still carries it.
+    $again = $app->container->get(TokenStore::class)->refresh($refreshed['refresh_token'], $client['client_id']);
+    assert_same('reports', $again['scope'] ?? null);
+});
+
+test('authorize refuses a scope the client is not allowed', function (): void {
+    [$app, , $client] = oauth_app(scopes: ['users']);
+    $app->container->get(SessionGuard::class)->login(new Identity('alice'));
+    [, $challenge] = pkce_pair();
+
+    $response = $app->handle(new Request('GET', '/oauth/authorize', query: [
+        'response_type' => 'code',
+        'client_id' => $client['client_id'],
+        'redirect_uri' => 'https://app.example/callback',
+        'state' => 'xyz',
+        'code_challenge' => $challenge,
+        'code_challenge_method' => 'S256',
+        'scope' => 'users org',
+    ]));
+
+    assert_same(302, $response->getStatus());
+    parse_str((string) parse_url($response->getHeaders()['Location'] ?? '', PHP_URL_QUERY), $q);
+    assert_same('invalid_scope', $q['error'] ?? null);
+    assert_true(!isset($q['code']), 'no code issued');
+});
+
+test('client_credentials grants at most the allowed scopes', function (): void {
+    [$app, , $client] = oauth_app(scopes: ['users']);
+    $token = static fn (array $body) => $app->handle(new Request('POST', '/oauth/token', body: $body + [
+        'grant_type' => 'client_credentials',
+    ], headers: ['authorization' => basic_header($client)]));
+
+    $denied = $token(['scope' => 'org']);
+    assert_same(400, $denied->getStatus());
+    assert_true(str_contains($denied->getBody(), 'invalid_scope'));
+
+    assert_same('users', json_decode($token(['scope' => 'users'])->getBody(), true)['scope'] ?? null);
+    assert_same('users', json_decode($token([])->getBody(), true)['scope'] ?? null, 'no scope = all allowed');
+
+    $store = $app->container->get(TokenStore::class);
+    assert_throws(LogicException::class, fn () => $store->issueClientToken($client['client_id'], ['org']));
+});
+
+test('removing a scope from a client takes effect on the next request', function (): void {
+    [$app, $session, $client] = oauth_app(scopes: ['users']);
+    seed_alice($app);
+    $tokens = scoped_login($app, $session, $client);
+    assert_same(200, bearer_get($app, '/users/me', $tokens['access_token']));
+
+    $app->container->get(TokenStore::class)->setAllowedScopes($client['client_id'], []);
+
+    assert_same(403, bearer_get($app, '/users/me', $tokens['access_token']));
+});
+
+test('clients reject malformed scope names', function (): void {
+    [$app] = test_app();
+    $store = $app->container->get(TokenStore::class);
+
+    assert_throws(InvalidArgumentException::class, fn () => $store->createClient('X', [], ['Users']));
+});
+
+final class ScopeFixtureWebservice extends \bapersbw\Webservice
+{
+    #[\bapersbw\Attributes\Authorize('scope', 'users')]
+    #[\bapersbw\Attributes\Route('GET', '/')]
+    public function index(): array
+    {
+        return ['ok' => true];
+    }
+}
+
+test('the scope policy requires a scope beyond the module scope', function (): void {
+    $modules = (require dirname(__DIR__) . '/config/modules.php') + ['reports' => ScopeFixtureWebservice::class];
+    $as = static fn (array $scopes) => \bapersbw\Testing\TestClient::create(test_config(), $modules)
+        ->actingAs(new Identity('alice'), $scopes);
+
+    $as(['reports'])->get('/reports')->assertStatus(403);
+    $as(['users'])->get('/reports')->assertStatus(403);
+    $as(['reports', 'users'])->get('/reports')->assertOk();
+});
+
+test('require_module_scope = false turns the module rule off', function (): void {
+    $config = test_config(['oauth2' => ['require_module_scope' => false]]);
+
+    $client = \bapersbw\Testing\TestClient::create($config);
+    $client->app()->container->get(\bapersbw\Modules\Users\UsersRepository::class)->add('alice');
+
+    $client->actingAs(new Identity('alice'), [])->get('/users/me')->assertOk();
 });

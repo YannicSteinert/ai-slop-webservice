@@ -65,6 +65,7 @@ server's `config.local.php` (`config:check` rejects `'*'` and plain HTTP). See
 | `Gate` | [src/Policy/Gate.php](../src/Policy/Gate.php) | Policy registry; the Kernel asks it to authorize routes. Module policies are registered lazily. |
 | `RoleResolverInterface` | [src/Auth/](../src/Auth/OrgTreeRoleResolver.php) | Decides a user's current roles (default: from the org tree). |
 | `Hydrator` | [src/Database/Hydrator.php](../src/Database/Hydrator.php) | Rows → typed readonly entities. |
+| `ModuleMap` / `PlatformModule` | [src/ModuleMap.php](../src/ModuleMap.php) | Which modules this deployment serves: the platform always, app modules per `modules.enabled`. |
 
 ## Composition root: `Application`
 
@@ -146,9 +147,12 @@ Every error response has the same JSON shape, `{"error": "…", "status": n}`
 
 ## Why it's shaped this way
 
-- **Modules = microservices.** Each module owns its routes, data access,
-  policies and migrations, so features stay isolated, a new app's backend
-  (e.g. onboarding) is just a new module, and one developer can own it.
+- **Platform + app modules.** Sign-in, tokens and roles live once, in the
+  platform modules (`PlatformModule`: login, oauth, org). Each front-end's
+  backend is an app module that owns its routes, data access, policies and
+  migrations and depends on nothing but the core, so it can be served by the
+  central API or deployed on its own ([`ModuleMap`](../src/ModuleMap.php),
+  config `modules.enabled`), and one developer can own it.
 - **Resolution vs. enforcement are separate.** The Kernel *resolves* who you are
   (identity) but never rejects on its own; rejecting is a *policy* decision. This
   keeps auth flexible and testable.

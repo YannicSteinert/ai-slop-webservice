@@ -76,7 +76,7 @@ try {
 }
 
 echo "\n== Modules ==\n";
-foreach ((array) (require dirname(__DIR__) . '/config/modules.php') as $name => $class) {
+foreach (bapersbw\ModuleMap::load($config) as $name => $class) {
     row((string) $name, (string) $class);
 }
 

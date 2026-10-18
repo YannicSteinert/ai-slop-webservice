@@ -43,6 +43,10 @@ final class ConfigCheck
             $error("roles.source is not 'org_tree': users without a posting keep the IdP's roles.");
         }
 
+        if (!($config['oauth2']['require_module_scope'] ?? true)) {
+            $error('oauth2.require_module_scope is off: every registered app can call every module.');
+        }
+
         if (in_array('ldap', $enabled, true) && ($auth['ldap']['fake'] ?? false)) {
             $error('auth.ldap.fake is on: the configured dev users can log in.');
         }

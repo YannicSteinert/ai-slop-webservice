@@ -11,6 +11,7 @@ use bapersbw\Auth\TokenStore;
 use bapersbw\Database\Connection;
 use bapersbw\Database\Migrator;
 use bapersbw\Http\Request;
+use bapersbw\ModuleMap;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -32,8 +33,10 @@ final class TestClient
     /** @var array<string, string> */
     private array $defaultHeaders = [];
 
+    /** @param list<string> $moduleScopes the booted modules' scopes, granted by actingAs() */
     public function __construct(
         private readonly Application $app,
+        private readonly array $moduleScopes = [],
     ) {
     }
 
@@ -45,7 +48,7 @@ final class TestClient
     {
         $root = dirname(__DIR__, 2);
         $config ??= require $root . '/config/config.php';
-        $modules ??= require $root . '/config/modules.php';
+        $modules ??= ModuleMap::load($config);
 
         $app = new Application($config, $modules, new Session(native: false), $logger ?? new NullLogger());
 
@@ -54,7 +57,24 @@ final class TestClient
             (new Migrator($app->container->get(Connection::class)))->migrate(Migrator::discover($modules));
         }
 
-        return new self($app);
+        return new self($app, array_map('strtolower', array_keys($modules)));
+    }
+
+    /**
+     * One app module as a standalone API: the platform modules (login, oauth,
+     * org) plus module $name, nothing else. Proves the module needs no other
+     * app module:
+     *
+     *   TestClient::forModule('users')->actingAs(new Identity('alice'))->get('/users/me');
+     *
+     * @param array<string, mixed>|null $config Defaults to config/config.php.
+     */
+    public static function forModule(string $name, ?array $config = null, ?LoggerInterface $logger = null): self
+    {
+        $root = dirname(__DIR__, 2);
+        $config ??= require $root . '/config/config.php';
+
+        return self::create($config, ModuleMap::standalone(require $root . '/config/modules.php', $name), $logger);
     }
 
     /**
@@ -69,12 +89,17 @@ final class TestClient
     /**
      * Act as $identity: issue a real bearer token for it (the API accepts
      * nothing else) and send it on subsequent requests. Needs the database.
+     *
+     * The token's client is granted $scopes, by default the scope of every
+     * booted module; pass a narrower list to test a scope denial.
+     *
+     * @param list<string>|null $scopes
      */
-    public function actingAs(Identity $identity): self
+    public function actingAs(Identity $identity, ?array $scopes = null): self
     {
         $store = $this->app->container->get(TokenStore::class);
         $redirectUri = 'https://test.invalid/callback';
-        $client = $store->createClient('TestClient', [$redirectUri]);
+        $client = $store->createClient('TestClient', [$redirectUri], $scopes ?? $this->moduleScopes);
         $code = $store->createAuthCode($client['client_id'], $redirectUri, $identity, null, null);
         $tokens = $store->redeemAuthCode($code, $client['client_id'], $redirectUri, null);
 

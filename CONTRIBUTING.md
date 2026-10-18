@@ -47,6 +47,12 @@ its changes and knows its rules. Keep the list here current; if you add a
 Working in your own module touches only your module folder, one line in
 `config/modules.php`, and your test file, so parallel work rarely conflicts.
 
+**One front-end, one app module.** An app module must never use another
+module's classes or tables (CI fails if it does, `tests/standalone_test.php`),
+so it can always be deployed on its own. Auth, users and permissions are the
+platform's job (`login`, `oauth`, `org`); app modules only ask for roles via
+`#[Authorize]` and policies.
+
 ## Where things go
 
 The short version (the long one, with examples, is

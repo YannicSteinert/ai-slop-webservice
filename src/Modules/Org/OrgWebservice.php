@@ -8,10 +8,12 @@ use bapersbw\Attributes\Authorize;
 use bapersbw\Attributes\Route;
 use bapersbw\Auth\Identity;
 use bapersbw\Http\Response;
+use bapersbw\PlatformModule;
 use bapersbw\Webservice;
 
 /**
- * Organisation module, mounted under "org". Owns the org-tree schema that
+ * Organisation module, mounted under "org" — part of the platform (always
+ * mounted, no scope needed). Owns the org-tree schema that
  * position-based roles are read from (see Migrations/ and
  * {@see \bapersbw\Auth\OrgTreeRoleResolver}).
  *
@@ -19,7 +21,7 @@ use bapersbw\Webservice;
  *                 front-end needs to decide which screens and actions to show.
  *                 (The API still enforces every rule itself.)
  */
-final class OrgWebservice extends Webservice
+final class OrgWebservice extends Webservice implements PlatformModule
 {
     #[Authorize('authenticated', 'user')]
     #[Route('GET', '/me')]

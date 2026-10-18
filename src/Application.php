@@ -20,6 +20,7 @@ use bapersbw\Logging\LoggerFactory;
 use bapersbw\Logging\SecurityLogger;
 use bapersbw\Policy\AuthenticatedPolicy;
 use bapersbw\Policy\Gate;
+use bapersbw\Policy\ScopePolicy;
 use bapersbw\Policy\ProvidesPolicies;
 use bapersbw\Routing\Router;
 use Psr\Log\LoggerInterface;
@@ -109,6 +110,7 @@ final class Application
 
         $this->gate = new Gate();
         $this->gate->register('authenticated', new AuthenticatedPolicy());
+        $this->gate->register('scope', new ScopePolicy());
         $container->instance(Gate::class, $this->gate);
 
         // Each module registers the policies it owns (ProvidesPolicies); they

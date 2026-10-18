@@ -17,6 +17,10 @@ return [
     // Only when auto-detection from SCRIPT_NAME is wrong, e.g. '/foo/ws/public'.
     // 'base_path' => '',
 
+    // Central API: every app module (the default). To run one front-end's
+    // module on its own server instead, list it: ['onboarding'].
+    // 'modules' => ['enabled' => null],
+
     'database' => [
         'host' => 'sql.example.internal',
         'port' => 1433,
