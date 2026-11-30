@@ -5,10 +5,16 @@ OpenAPI 3.1. It is **generated from the code**, never edited by hand:
 
 ```
 docs/openapi/
-  api.json              every module
-  users.json            one app module, with all its submodules, plus the
-  usermanagement.json   platform (login, oauth, org): what one front-end uses
+  api.json              every module (reference, Swagger UI)
+  platform.json         login, oauth, org: for the shared sign-in package
+  users.json            one app module with all its submodules, nothing else:
+  usermanagement.json   for that module's front-end
 ```
+
+A front-end generates its types from its module's file; sign-in, token refresh
+and `/org/me` come from `platform.json` through the shared package, once. Each
+module file still carries the OAuth2 security scheme (authorize/token URLs and
+the module's scope), so Swagger UI can sign in from it alone.
 
 ```
 php bin/console openapi:generate            # (re)write every file (composer openapi)
@@ -24,7 +30,7 @@ Options:
 
 | Option | Effect |
 |---|---|
-| `--module=<name>` | Only that module's file |
+| `--module=<name>` | Only that module's file (`--module=platform` for `platform.json`) |
 | `--out=<file>` | With `--module`: write it somewhere else |
 | `--server=<url>` | Add a `servers` entry and make the OAuth URLs absolute (for Swagger UI); use it with `--out`, or `--check` will see the committed files as stale |
 | `--title=…`, `--api-version=…` | The `info` block |

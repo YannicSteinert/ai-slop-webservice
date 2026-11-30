@@ -17,8 +17,8 @@ declare(strict_types=1);
  *   php bin/console oauth:purge        delete expired OAuth tokens and throttle counters
  *   php bin/console config:check       production readiness of this machine's config (exit 1 on errors)
  *   php bin/console openapi:generate [--module=<name>] [--out=<file>] [--server=<url>] [--check]
- *                                      write docs/openapi/ (api.json + one file per app module) from the
- *                                      routes; --check: exit 1 if any file is stale
+ *                                      write docs/openapi/ (api.json, platform.json, one file per app
+ *                                      module) from the routes; --check: exit 1 if any file is stale
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
@@ -218,25 +218,38 @@ switch ($command) {
         // Documents the whole code base (config/modules.php), not just this
         // deployment. Without --module it writes every spec into docs/openapi/:
         //   api.json        all modules
-        //   <module>.json   one app module (with its submodules) + the platform
+        //   platform.json   login, oauth, org: for the shared sign-in code
+        //   <module>.json   one app module with its submodules, nothing else
         // The folder is generated: --check also fails on files that no longer
         // belong there, and a run removes them.
         $all = require dirname(__DIR__) . '/config/modules.php';
         $absolute = static fn (string $path) => preg_match('#^([A-Za-z]:)?[\\\\/]#', $path) === 1 ? $path : dirname(__DIR__) . '/' . $path;
         $dir = $absolute((string) ($options['dir'] ?? 'docs/openapi'));
 
+        $platform = array_filter($all, ModuleMap::isPlatform(...));
+        $apps = array_diff_key($all, $platform);
+
         // file => [title, module map]
         $specs = [];
         $only = isset($options['module']) ? ModuleMap::moduleOf((string) $options['module']) : null;
-        foreach (ModuleMap::names(array_filter($all, static fn (string $c) => !ModuleMap::isPlatform($c))) as $name) {
+        if ($only === null) {
+            $specs[$dir . '/api.json'] = ['Webservice API', $all];
+        }
+        if ($only === null || $only === 'platform') {
+            $specs[$dir . '/platform.json'] = ['Webservice API: platform', $platform];
+        }
+        foreach (ModuleMap::names($apps) as $name) {
+            if (in_array($name, ['api', 'platform'], true)) {
+                fwrite(STDERR, "An app module named [{$name}] would overwrite {$name}.json; rename it.\n");
+                exit(1);
+            }
             if ($only === null || $only === $name) {
                 $file = $dir . '/' . preg_replace('/[^a-z0-9_-]/', '-', $name) . '.json';
-                $specs[$file] = ["Webservice API: {$name}", ModuleMap::standalone($all, $name)];
+                $own = array_filter($apps, static fn (string $key) => ModuleMap::moduleOf($key) === $name, ARRAY_FILTER_USE_KEY);
+                $specs[$file] = ["Webservice API: {$name}", $own];
             }
         }
-        if ($only === null) {
-            $specs = [$dir . '/api.json' => ['Webservice API', $all]] + $specs;
-        } elseif ($specs === []) {
+        if ($specs === []) {
             fwrite(STDERR, "No app module [{$only}] in config/modules.php.\n");
             exit(1);
         }
