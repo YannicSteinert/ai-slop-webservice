@@ -17,7 +17,8 @@ declare(strict_types=1);
  *   php bin/console oauth:purge        delete expired OAuth tokens and throttle counters
  *   php bin/console config:check       production readiness of this machine's config (exit 1 on errors)
  *   php bin/console openapi:generate [--module=<name>] [--out=<file>] [--server=<url>] [--check]
- *                                      write docs/openapi.json from the routes (--check: exit 1 if stale)
+ *                                      write docs/openapi/ (api.json + one file per app module) from the
+ *                                      routes; --check: exit 1 if any file is stale
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
@@ -214,45 +215,91 @@ switch ($command) {
         break;
 
     case 'openapi:generate':
-        // The whole code base (config/modules.php), not just this deployment;
-        // --module=<name> narrows it to one app module plus the platform.
+        // Documents the whole code base (config/modules.php), not just this
+        // deployment. Without --module it writes every spec into docs/openapi/:
+        //   api.json        all modules
+        //   <module>.json   one app module (with its submodules) + the platform
+        // The folder is generated: --check also fails on files that no longer
+        // belong there, and a run removes them.
         $all = require dirname(__DIR__) . '/config/modules.php';
-        $module = isset($options['module']) ? strtolower((string) $options['module']) : null;
-        try {
-            $documented = $module === null ? $all : ModuleMap::standalone($all, $module);
-        } catch (\LogicException $e) {
-            fwrite(STDERR, $e->getMessage() . "\n");
+        $absolute = static fn (string $path) => preg_match('#^([A-Za-z]:)?[\\\\/]#', $path) === 1 ? $path : dirname(__DIR__) . '/' . $path;
+        $dir = $absolute((string) ($options['dir'] ?? 'docs/openapi'));
+
+        // file => [title, module map]
+        $specs = [];
+        $only = isset($options['module']) ? ModuleMap::moduleOf((string) $options['module']) : null;
+        foreach (ModuleMap::names(array_filter($all, static fn (string $c) => !ModuleMap::isPlatform($c))) as $name) {
+            if ($only === null || $only === $name) {
+                $file = $dir . '/' . preg_replace('/[^a-z0-9_-]/', '-', $name) . '.json';
+                $specs[$file] = ["Webservice API: {$name}", ModuleMap::standalone($all, $name)];
+            }
+        }
+        if ($only === null) {
+            $specs = [$dir . '/api.json' => ['Webservice API', $all]] + $specs;
+        } elseif ($specs === []) {
+            fwrite(STDERR, "No app module [{$only}] in config/modules.php.\n");
             exit(1);
         }
-
-        $out = (string) ($options['out'] ?? ($module === null ? 'docs/openapi.json' : "docs/openapi/{$module}.json"));
-        if (!preg_match('#^([A-Za-z]:)?[\\\\/]#', $out)) {
-            $out = dirname(__DIR__) . '/' . $out;
-        }
-
-        $generator = new OpenApiGenerator(
-            title: (string) ($options['title'] ?? ($module === null ? 'Webservice API' : "Webservice API: {$module}")),
-            version: (string) ($options['api-version'] ?? '1.0.0'),
-            server: isset($options['server']) ? (string) $options['server'] : null,
-        );
-        $json = OpenApiGenerator::toJson($generator->generate($documented));
-
-        if (isset($options['check'])) {
-            if (!is_file($out) || str_replace("\r\n", "\n", (string) file_get_contents($out)) !== $json) {
-                fwrite(STDERR, "{$out} is out of date: run php bin/console openapi:generate" . ($module !== null ? " --module={$module}" : '') . ".\n");
+        if (isset($options['out'])) {
+            if (count($specs) !== 1) {
+                fwrite(STDERR, "--out needs --module=<name>.\n");
                 exit(1);
             }
-            echo "{$out} is up to date.\n";
+            $specs = [$absolute((string) $options['out']) => reset($specs)];
+        }
+
+        $expected = [];
+        foreach ($specs as $file => [$title, $documented]) {
+            $generator = new OpenApiGenerator(
+                title: (string) ($options['title'] ?? $title),
+                version: (string) ($options['api-version'] ?? '1.0.0'),
+                server: isset($options['server']) ? (string) $options['server'] : null,
+            );
+            $expected[$file] = OpenApiGenerator::toJson($generator->generate($documented));
+        }
+        $read = static fn (string $file) => is_file($file) ? str_replace("\r\n", "\n", (string) file_get_contents($file)) : null;
+        $relative = static fn (string $file) => str_replace('\\', '/', substr($file, strlen(dirname(__DIR__)) + 1) ?: $file);
+
+        // Leftovers of removed modules (full runs into the folder only).
+        $stale = [];
+        if ($only === null && !isset($options['out'])) {
+            $stale = array_diff(array_map(static fn ($f) => str_replace('\\', '/', $f), glob($dir . '/*.json') ?: []), array_map(static fn ($f) => str_replace('\\', '/', $f), array_keys($expected)));
+        }
+
+        if (isset($options['check'])) {
+            $problems = [];
+            foreach ($expected as $file => $json) {
+                if ($read($file) !== $json) {
+                    $problems[] = $relative($file) . ' is out of date';
+                }
+            }
+            foreach ($stale as $file) {
+                $problems[] = $relative($file) . ' belongs to no module';
+            }
+            if ($problems !== []) {
+                fwrite(STDERR, implode("\n", $problems) . "\nRun php bin/console openapi:generate.\n");
+                exit(1);
+            }
+            echo count($expected) . " OpenAPI file(s) up to date.\n";
             break;
         }
 
-        if (!is_dir(dirname($out)) && !mkdir(dirname($out), 0775, true) && !is_dir(dirname($out))) {
-            fwrite(STDERR, 'Cannot create ' . dirname($out) . ".\n");
-            exit(1);
+        foreach ($expected as $file => $json) {
+            if (!is_dir(dirname($file)) && !mkdir(dirname($file), 0775, true) && !is_dir(dirname($file))) {
+                fwrite(STDERR, 'Cannot create ' . dirname($file) . ".\n");
+                exit(1);
+            }
+            if ($read($file) === $json) {
+                echo 'unchanged  ' . $relative($file) . "\n";
+                continue;
+            }
+            file_put_contents($file, $json);
+            echo 'wrote      ' . $relative($file) . "\n";
         }
-        $changed = !is_file($out) || file_get_contents($out) !== $json;
-        file_put_contents($out, $json);
-        echo $changed ? "Wrote {$out}.\n" : "{$out} unchanged.\n";
+        foreach ($stale as $file) {
+            unlink($file);
+            echo 'removed    ' . $relative($file) . "\n";
+        }
         break;
 
     default:

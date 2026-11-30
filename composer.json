@@ -42,7 +42,7 @@
         "lint": "Syntax-check every PHP file",
         "check": "Lint + tests + OpenAPI spec up to date (what CI runs)",
         "config-check": "Production readiness of this machine's config",
-        "openapi": "Regenerate docs/openapi.json from the routes",
-        "openapi-check": "Fail if docs/openapi.json is out of date"
+        "openapi": "Regenerate docs/openapi/ from the routes",
+        "openapi-check": "Fail if any file in docs/openapi/ is out of date"
     }
 }

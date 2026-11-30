@@ -24,7 +24,7 @@ it walks through building a new module end to end.
 11. [Front-end Integration](frontend-integration.md) — connecting a React app: login, tokens, errors, logout
 12. [Deployment](deployment.md) — production checklist (config, migrations, web root)
 13. [Security & BSI](security.md) — how the BSI IT-Grundschutz requirements (CON.10, APP.3.1) are met
-14. [OpenAPI](openapi.md) — `docs/openapi.json`, generated from the routes
+14. [OpenAPI](openapi.md) — `docs/openapi/`, generated from the routes
 
 Working in the team (branches, reviews, ownership, conventions):
 [CONTRIBUTING.md](../CONTRIBUTING.md).

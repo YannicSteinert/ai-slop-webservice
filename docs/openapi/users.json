@@ -1,0 +1,632 @@
+{
+    "openapi": "3.1.0",
+    "info": {
+        "title": "Webservice API: users",
+        "version": "1.0.0"
+    },
+    "tags": [
+        {
+            "name": "login",
+            "description": "Outward authentication module, mounted under \"login\"."
+        },
+        {
+            "name": "oauth",
+            "description": "OAuth2 endpoints, mounted under \"oauth\"."
+        },
+        {
+            "name": "org",
+            "description": "Organisation module, mounted under \"org\" — part of the platform (always mounted, no scope needed)."
+        },
+        {
+            "name": "users",
+            "description": "Reference module — copy its shape for new modules."
+        }
+    ],
+    "paths": {
+        "/login": {
+            "get": {
+                "tags": [
+                    "login"
+                ],
+                "operationId": "loginStart",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/login/logout": {
+            "post": {
+                "tags": [
+                    "login"
+                ],
+                "operationId": "loginLogout",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            },
+            "get": {
+                "tags": [
+                    "login"
+                ],
+                "summary": "Browser logout for front-ends on another origin (like OIDC RP-initiated logout): the app navigates here top-level, so the SameSite=Lax login cookie is sent, and is redirected back to `post_logout_redirect_uri` if that URI is registered for `client_id`.",
+                "description": "Unregistered targets get JSON, never a redirect (no open redirect, BSI CON.10.A4).\n\nA GET because a cross-site POST would not carry the Lax cookie; the\nworst a forged request can do is log someone out.",
+                "operationId": "loginBrowserLogout",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/login/whoami": {
+            "get": {
+                "tags": [
+                    "login"
+                ],
+                "operationId": "loginWhoami",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/login/saml/metadata": {
+            "get": {
+                "tags": [
+                    "login"
+                ],
+                "summary": "SP metadata for registering this service at the IdP.",
+                "operationId": "loginSamlMetadata",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/login/{provider}": {
+            "get": {
+                "tags": [
+                    "login"
+                ],
+                "operationId": "loginBegin",
+                "parameters": [
+                    {
+                        "name": "provider",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/login/{provider}/callback": {
+            "post": {
+                "tags": [
+                    "login"
+                ],
+                "operationId": "loginCallback",
+                "parameters": [
+                    {
+                        "name": "provider",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/oauth/authorize": {
+            "get": {
+                "tags": [
+                    "oauth"
+                ],
+                "operationId": "oauthAuthorize",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/oauth/token": {
+            "post": {
+                "tags": [
+                    "oauth"
+                ],
+                "operationId": "oauthToken",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/oauth/revoke": {
+            "post": {
+                "tags": [
+                    "oauth"
+                ],
+                "summary": "End a token (RFC 7009).",
+                "description": "The client authenticates as on /token and may only revoke its own tokens; the answer is 200 whether or not the token existed.",
+                "operationId": "oauthRevoke",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    }
+                },
+                "security": [
+                    {},
+                    {
+                        "oauth2": []
+                    }
+                ]
+            }
+        },
+        "/org/me": {
+            "get": {
+                "tags": [
+                    "org"
+                ],
+                "description": "Authorization: `authenticated(user)`",
+                "operationId": "orgMe",
+                "responses": {
+                    "default": {
+                        "description": "Not documented: the handler returns a Response. Add #[Returns] to describe it."
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "oauth2": []
+                    }
+                ],
+                "x-authorize": [
+                    {
+                        "policy": "authenticated",
+                        "arguments": [
+                            "user"
+                        ]
+                    }
+                ]
+            }
+        },
+        "/users": {
+            "get": {
+                "tags": [
+                    "users"
+                ],
+                "description": "Authorization: `authenticated(user, users.admin)`",
+                "operationId": "usersIndex",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/User"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "oauth2": [
+                            "users"
+                        ]
+                    }
+                ],
+                "x-authorize": [
+                    {
+                        "policy": "authenticated",
+                        "arguments": [
+                            "user",
+                            "users.admin"
+                        ]
+                    }
+                ]
+            },
+            "post": {
+                "tags": [
+                    "users"
+                ],
+                "description": "Authorization: `authenticated(user, users.admin)`",
+                "operationId": "usersStore",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateUserInput"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/User"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationFailed"
+                    }
+                },
+                "security": [
+                    {
+                        "oauth2": [
+                            "users"
+                        ]
+                    }
+                ],
+                "x-authorize": [
+                    {
+                        "policy": "authenticated",
+                        "arguments": [
+                            "user",
+                            "users.admin"
+                        ]
+                    }
+                ]
+            }
+        },
+        "/users/me": {
+            "get": {
+                "tags": [
+                    "users"
+                ],
+                "description": "Authorization: `authenticated(user)`",
+                "operationId": "usersMe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/User"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "oauth2": [
+                            "users"
+                        ]
+                    }
+                ],
+                "x-authorize": [
+                    {
+                        "policy": "authenticated",
+                        "arguments": [
+                            "user"
+                        ]
+                    }
+                ]
+            }
+        },
+        "/users/{id}": {
+            "get": {
+                "tags": [
+                    "users"
+                ],
+                "description": "Authorization: `users.view`",
+                "operationId": "usersShow",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/User"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "$ref": "#/components/responses/BadRequest"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    }
+                },
+                "security": [
+                    {
+                        "oauth2": [
+                            "users"
+                        ]
+                    }
+                ],
+                "x-authorize": [
+                    {
+                        "policy": "users.view",
+                        "arguments": []
+                    }
+                ]
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "CreateUserInput": {
+                "type": "object",
+                "description": "The body of POST /users, for the OpenAPI spec (see #[Body] on UsersWebservice::store()).",
+                "properties": {
+                    "username": {
+                        "type": "string",
+                        "description": "At most 100 characters, unique."
+                    },
+                    "display_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "email": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "username"
+                ]
+            },
+            "User": {
+                "type": "object",
+                "description": "A row of the users table as a typed, read-only entity.",
+                "properties": {
+                    "id": {
+                        "type": "integer"
+                    },
+                    "username": {
+                        "type": "string"
+                    },
+                    "display_name": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "email": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    }
+                },
+                "required": [
+                    "id",
+                    "username",
+                    "display_name",
+                    "email",
+                    "created_at"
+                ]
+            },
+            "Error": {
+                "type": "object",
+                "description": "Every error response (rendered by the Kernel).",
+                "properties": {
+                    "error": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "integer"
+                    },
+                    "errors": {
+                        "type": "object",
+                        "description": "Field => message; only on 422.",
+                        "additionalProperties": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": [
+                    "error",
+                    "status"
+                ]
+            }
+        },
+        "responses": {
+            "BadRequest": {
+                "description": "A path parameter has the wrong type.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                }
+            },
+            "Unauthorized": {
+                "description": "No valid access token.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                }
+            },
+            "Forbidden": {
+                "description": "The token lacks the module scope, or a policy denied the caller.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                }
+            },
+            "NotFound": {
+                "description": "No such resource.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                }
+            },
+            "ValidationFailed": {
+                "description": "Invalid input; `errors` names each field.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                }
+            }
+        },
+        "securitySchemes": {
+            "oauth2": {
+                "type": "oauth2",
+                "description": "Authorization code with PKCE. Scope = module name; platform modules (login, oauth, org) need none.",
+                "flows": {
+                    "authorizationCode": {
+                        "authorizationUrl": "/oauth/authorize",
+                        "tokenUrl": "/oauth/token",
+                        "refreshUrl": "/oauth/token",
+                        "scopes": {
+                            "users": "Call the users module."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,27 +1,36 @@
 # OpenAPI
 
-[`docs/openapi.json`](openapi.json) describes every route of the code base as
+[`docs/openapi/`](openapi/) describes every route of the code base as
 OpenAPI 3.1. It is **generated from the code**, never edited by hand:
 
 ```
-php bin/console openapi:generate            # (re)write docs/openapi.json
-php bin/console openapi:generate --check    # exit 1 if it is out of date (part of composer check)
+docs/openapi/
+  api.json              every module
+  users.json            one app module, with all its submodules, plus the
+  usermanagement.json   platform (login, oauth, org): what one front-end uses
 ```
 
-Commit the regenerated file together with the route change, so API changes
-show up in review as a diff. `composer check` (what CI runs) fails when you forget.
+```
+php bin/console openapi:generate            # (re)write every file (composer openapi)
+php bin/console openapi:generate --check    # exit 1 if any is out of date (part of composer check)
+```
+
+Commit the regenerated files together with the route change, so API changes
+show up in review as a diff. `composer check` (what CI runs) fails when you
+forget. The folder belongs to the generator: a file of a module that no longer
+exists fails `--check`, and the next run deletes it.
 
 Options:
 
 | Option | Effect |
 |---|---|
-| `--module=<name>` | One app module plus the platform (what one front-end uses), written to `docs/openapi/<name>.json` |
-| `--out=<file>` | Write somewhere else |
-| `--server=<url>` | Add a `servers` entry and make the OAuth URLs absolute (for Swagger UI) |
+| `--module=<name>` | Only that module's file |
+| `--out=<file>` | With `--module`: write it somewhere else |
+| `--server=<url>` | Add a `servers` entry and make the OAuth URLs absolute (for Swagger UI); use it with `--out`, or `--check` will see the committed files as stale |
 | `--title=…`, `--api-version=…` | The `info` block |
 
-React apps can generate TypeScript types from it, for example
-`npx openapi-typescript docs/openapi/<module>.json -o src/api/schema.d.ts`.
+A React app generates its TypeScript types from its module's file, for example
+`npx openapi-typescript ../webservice/docs/openapi/usermanagement.json -o src/api/schema.d.ts`.
 
 ## What is read from the code
 
