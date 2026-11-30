@@ -50,7 +50,7 @@ foreach (array_slice($argv, 2) as $arg) {
 }
 $parseScopes = static function (array $list) use ($modules): array {
     foreach ($list as $scope) {
-        if (!isset(array_change_key_case($modules)[explode('.', $scope)[0]])) {
+        if (!in_array(strtolower(explode('.', $scope)[0]), ModuleMap::names($modules), true)) {
             fwrite(STDERR, "Note: scope [$scope] is not a module in config/modules.php.\n");
         }
     }

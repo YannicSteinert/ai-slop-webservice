@@ -57,8 +57,9 @@ test('every app module boots on its own, with only the platform', function (): v
         $client->actingAs(new Identity('alice'))->get('/org/me')->assertOk();
 
         // The other app modules are not.
-        foreach (array_keys(app_modules()) as $other) {
-            if ($other !== $name) {
+        // (A module's submodules are served together, so compare modules.)
+        foreach (ModuleMap::names(app_modules()) as $other) {
+            if ($other !== ModuleMap::moduleOf($name)) {
                 $client->get('/' . $other)->assertStatus(404);
             }
         }

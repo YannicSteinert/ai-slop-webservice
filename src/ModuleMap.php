@@ -19,9 +19,34 @@ use LogicException;
  *
  * Both serve the same URLs (/login, /oauth, /org, /onboarding/…), so a
  * front-end moves between them by changing its API base URL only.
+ *
+ * A module may be split into submodules, each its own webservice class, by
+ * keys with a slash. The part before the slash is the module: it is the OAuth
+ * scope and the name `modules.enabled` uses, so a module's submodules are
+ * always served (and granted) together:
+ *
+ *   'usermanagement'       => UsermanagementWebservice::class,  // /usermanagement/…
+ *   'usermanagement/roles' => RolesWebservice::class,           // /usermanagement/roles/…
  */
 final class ModuleMap
 {
+    /** The module a map key belongs to: "usermanagement/roles" → "usermanagement". */
+    public static function moduleOf(string $key): string
+    {
+        return strtolower(explode('/', $key, 2)[0]);
+    }
+
+    /**
+     * The distinct module names (scopes) of a module map.
+     *
+     * @param array<string, class-string> $modules
+     * @return list<string>
+     */
+    public static function names(array $modules): array
+    {
+        return array_values(array_unique(array_map(self::moduleOf(...), array_keys($modules))));
+    }
+
     /**
      * config/modules.php filtered for this deployment.
      *
@@ -45,8 +70,8 @@ final class ModuleMap
             return $modules;
         }
 
-        $enabled = array_map('strtolower', (array) $enabled);
-        $known = array_map('strtolower', array_keys($modules));
+        $enabled = array_map(self::moduleOf(...), (array) $enabled);
+        $known = self::names($modules);
         $unknown = array_diff($enabled, $known);
         if ($unknown !== []) {
             throw new LogicException('config modules.enabled names unknown module(s): ' . implode(', ', $unknown) . '.');
@@ -54,7 +79,7 @@ final class ModuleMap
 
         return array_filter(
             $modules,
-            static fn (string $class, string $name) => self::isPlatform($class) || in_array(strtolower($name), $enabled, true),
+            static fn (string $class, string $name) => self::isPlatform($class) || in_array(self::moduleOf($name), $enabled, true),
             ARRAY_FILTER_USE_BOTH,
         );
     }

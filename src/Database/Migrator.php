@@ -42,15 +42,18 @@ final class Migrator
     public static function discover(array $modules): array
     {
         $discovered = [];
+        $seen = [];
 
         foreach ($modules as $module => $webserviceClass) {
             $reflection = new ReflectionClass($webserviceClass);
             $namespace = $reflection->getNamespaceName() . '\\Migrations';
             $directory = dirname((string) $reflection->getFileName()) . '/Migrations';
 
-            if (!is_dir($directory)) {
+            // Two map keys (a module and a submodule) may share a folder.
+            if (!is_dir($directory) || isset($seen[$directory])) {
                 continue;
             }
+            $seen[$directory] = true;
 
             $files = glob($directory . '/*.php') ?: [];
             sort($files);

@@ -10,6 +10,29 @@ Routing happens in two stages, both in [`Router`](../src/Routing/Router.php):
 So `GET /users/5` → module `users` → `UsersWebservice` → match `/5`
 against its routes → `show(int $id)` with `$id = 5`.
 
+## Submodules
+
+A module can be split into several webservice classes by giving the map keys
+a slash. The router first tries the first **two** segments, then the first one:
+
+```php
+// config/modules.php
+'usermanagement'             => UsermanagementWebservice::class, // /usermanagement, /usermanagement/overview
+'usermanagement/users'       => UsersWebservice::class,          // /usermanagement/users/…
+'usermanagement/roles'       => RolesWebservice::class,          // /usermanagement/roles/…
+'usermanagement/permissions' => PermissionsWebservice::class,    // /usermanagement/permissions/…
+```
+
+- Routes are relative to the submodule: `#[Route('GET', '/{id:\d+}')]` in
+  `RolesWebservice` serves `GET /usermanagement/roles/5`.
+- A submodule wins: a `/roles` route on `UsermanagementWebservice` is never reached.
+- The part before the slash is the **module**. It is the OAuth scope
+  (`usermanagement` for all four) and the name in `modules.enabled`, so
+  submodules are always served and granted together.
+- The parent entry is optional; submodule keys work without it.
+- Each submodule lives in its own folder (`Modules/UserManagement/Roles/`) with
+  its own `Migrations/`, and registers its own policies.
+
 ## Declaring routes
 
 Put the [`#[Route]`](../src/Attributes/Route.php) attribute on a public method:

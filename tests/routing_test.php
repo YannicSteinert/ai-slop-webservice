@@ -140,3 +140,49 @@ test('the base path is only stripped at a segment boundary', function (): void {
         unset($_SERVER['REQUEST_URI'], $_SERVER['SCRIPT_NAME']);
     }
 });
+
+/** A submodule of the fixture, mounted as "fixture/sub". */
+final class RoutingFixtureSubWebservice extends Webservice
+{
+    #[Route('GET', '/')]
+    public function index(): array
+    {
+        return ['from' => 'sub'];
+    }
+
+    #[Route('GET', '/{id:\d+}')]
+    public function show(int $id): array
+    {
+        return ['from' => 'sub', 'id' => $id];
+    }
+}
+
+function submodule_client(): TestClient
+{
+    $modules = (require dirname(__DIR__) . '/config/modules.php') + [
+        'fixture' => RoutingFixtureWebservice::class,
+        'fixture/sub' => RoutingFixtureSubWebservice::class,
+    ];
+
+    return TestClient::create(test_config(), $modules);
+}
+
+test('a submodule key routes its prefix to its own webservice', function (): void {
+    $client = submodule_client()->actingAs(new Identity('alice'));
+
+    $client->get('/fixture/sub')->assertOk()->assertJsonContains(['from' => 'sub']);
+    $client->get('/fixture/sub/3')->assertOk()->assertJsonContains(['from' => 'sub', 'id' => 3]);
+    $client->get('/fixture/5/show')->assertOk()->assertJsonContains(['id' => 5]); // the module's own routes still work
+});
+
+test('a submodule is called with its module\'s scope', function (): void {
+    submodule_client()->actingAs(new Identity('alice'), ['fixture'])->get('/fixture/sub')->assertOk();
+    submodule_client()->actingAs(new Identity('alice'), ['users'])->get('/fixture/sub')->assertStatus(403);
+});
+
+test('modules.enabled names the module, which serves all its submodules', function (): void {
+    $modules = ['login' => bapersbw\Modules\Login\LoginWebservice::class, 'a/x' => RoutingFixtureSubWebservice::class, 'a/y' => RoutingFixtureSubWebservice::class, 'b' => RoutingFixtureWebservice::class];
+
+    assert_same(['login', 'a/x', 'a/y'], array_keys(bapersbw\ModuleMap::forDeployment($modules, ['modules' => ['enabled' => ['a']]])));
+    assert_same(['login', 'a/x', 'a/y'], array_keys(bapersbw\ModuleMap::forDeployment($modules, ['modules' => ['enabled' => ['a/x']]])));
+});

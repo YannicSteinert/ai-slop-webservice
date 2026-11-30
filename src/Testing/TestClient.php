@@ -57,7 +57,7 @@ final class TestClient
             (new Migrator($app->container->get(Connection::class)))->migrate(Migrator::discover($modules));
         }
 
-        return new self($app, array_map('strtolower', array_keys($modules)));
+        return new self($app, ModuleMap::names($modules));
     }
 
     /**

@@ -14,8 +14,9 @@ use ReflectionClass;
 
 /**
  * Resolves a request in two stages: the first path segment selects the module
- * (webservice class) from the module map; the remaining path is matched against
- * that class's #[Route] attributes.
+ * (webservice class) from the module map, or the first two when the map has a
+ * submodule key such as "usermanagement/roles"; the remaining path is matched
+ * against that class's #[Route] attributes.
  *
  * It also loads the attribute routes (reflection, cached per class) and
  * compiles path templates like "/{user_id}/show" — including constraints such
@@ -40,7 +41,16 @@ final class Router
     {
         [$module, $rest] = $this->split($request->path);
 
-        $class = $this->modules[strtolower($module)] ?? null;
+        // A submodule ("usermanagement/roles") wins over its module's own
+        // webservice; either way $module (the first segment) is the scope.
+        [$sub, $subRest] = $this->split($rest);
+        $subKey = strtolower($module . '/' . $sub);
+        if ($sub !== '' && isset($this->modules[$subKey])) {
+            $class = $this->modules[$subKey];
+            $rest = $subRest;
+        } else {
+            $class = $this->modules[strtolower($module)] ?? null;
+        }
         if ($class === null) {
             throw new HttpException(404, $module === '' ? 'No module specified.' : "Unknown module [$module].");
         }
