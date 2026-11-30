@@ -395,6 +395,8 @@ See [Testing](testing.md).
 - [ ] `tests/<name>_test.php`: at least 401/403, validation, and the happy path;
       `TestClient::forModule('<name>')` boots it exactly as a standalone deployment would
 - [ ] the front-end's OAuth client gets the scope `<name>`
+- [ ] routes that take a body or return a `Response` carry `#[Body]` / `#[Returns]`,
+      and `php bin/console openapi:generate` is run ([OpenAPI](openapi.md))
 - [ ] `composer check` passes
 
 No other file needs to change. That isolation is the point: a module is a

@@ -219,6 +219,15 @@ $config = [
     ],
 
     /**
+     * Server-rendered HTML pages (src/Http/View.php), e.g. the LDAP login form.
+     * Directories listed in `paths` are searched before resources/views, so a
+     * deployment can restyle a page by copying resources/views/<name>/ there.
+     */
+    'views' => [
+        'paths' => [],
+    ],
+
+    /**
      * Position-based roles (see src/Auth/OrgTreeRoleResolver.php).
      *
      * The IdP says who someone is and which posting they hold, as the identity

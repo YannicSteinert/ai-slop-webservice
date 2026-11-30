@@ -30,14 +30,19 @@
         "lint": "@php tools/lint.php",
         "check": [
             "@lint",
-            "@test"
+            "@test",
+            "@openapi-check"
         ],
-        "config-check": "@php bin/console config:check"
+        "config-check": "@php bin/console config:check",
+        "openapi": "@php bin/console openapi:generate",
+        "openapi-check": "@php bin/console openapi:generate --check"
     },
     "scripts-descriptions": {
         "test": "Run the test suite",
         "lint": "Syntax-check every PHP file",
-        "check": "Lint + tests (what CI runs)",
-        "config-check": "Production readiness of this machine's config"
+        "check": "Lint + tests + OpenAPI spec up to date (what CI runs)",
+        "config-check": "Production readiness of this machine's config",
+        "openapi": "Regenerate docs/openapi.json from the routes",
+        "openapi-check": "Fail if docs/openapi.json is out of date"
     }
 }

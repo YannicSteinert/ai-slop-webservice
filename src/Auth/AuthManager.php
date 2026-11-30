@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace bapersbw\Auth;
 
 use bapersbw\Exceptions\HttpException;
+use bapersbw\Http\View;
 use bapersbw\Logging\SecurityLogger;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -28,6 +29,7 @@ final class AuthManager
     public function __construct(
         private readonly array $config,
         ?SecurityLogger $logger = null,
+        private readonly ?View $view = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -54,7 +56,7 @@ final class AuthManager
         $config = (array) ($this->config[$name] ?? []);
 
         return match ($name) {
-            'ldap' => new LdapLoginProvider($config, $this->logger),
+            'ldap' => new LdapLoginProvider($config, $this->logger, $this->view),
             'saml' => new SamlLoginProvider($config, $this->logger),
             default => throw new HttpException(404, "Unknown login provider [$name]."),
         };

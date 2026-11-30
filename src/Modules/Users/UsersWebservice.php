@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace bapersbw\Modules\Users;
 
 use bapersbw\Attributes\Authorize;
+use bapersbw\Attributes\Body;
+use bapersbw\Attributes\Returns;
 use bapersbw\Attributes\Route;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Exceptions\ValidationException;
@@ -26,6 +28,7 @@ use bapersbw\Webservice;
  *   UsersWebservice   HTTP: read input, validate, call the repository, respond
  *   UsersRepository   SQL, returning typed User entities
  *   User              the data (readonly)
+ *   CreateUserInput   the POST body, for the OpenAPI spec (#[Body])
  *   Policies/         who may do what, registered via policies() below
  *   Migrations/       the schema
  */
@@ -65,6 +68,8 @@ final class UsersWebservice extends Webservice implements ProvidesPolicies
     }
 
     #[Authorize('authenticated', 'user', 'users.admin')]
+    #[Body(CreateUserInput::class)]
+    #[Returns(User::class, 201)]
     #[Route('POST', '/')]
     public function store(): Response
     {

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anmelden</title>
+  <style>{{css}}</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Anmelden</h1>
+    <form method="post" action="{{action}}" autocomplete="off">
+      <input type="hidden" name="return_to" value="{{return_to}}">
+      <label for="username">Benutzername</label>
+      <input id="username" name="username" autocomplete="username" required autofocus>
+      <label for="password">Passwort</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Anmelden</button>
+    </form>
+  </main>
+  <script>{{js}}</script>
+</body>
+</html>

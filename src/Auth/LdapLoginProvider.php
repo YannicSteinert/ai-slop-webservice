@@ -7,6 +7,7 @@ namespace bapersbw\Auth;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Http\Request;
 use bapersbw\Http\Response;
+use bapersbw\Http\View;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -15,7 +16,7 @@ use Psr\Log\NullLogger;
  *
  * In `fake` mode it authenticates against users defined in config — no LDAP
  * server or ext-ldap needed. Otherwise it binds against a real directory via
- * ext-ldap. initiate() renders a minimal form; API clients may POST credentials
+ * ext-ldap. initiate() renders the `ldap-login` view; API clients may POST credentials
  * straight to the callback.
  *
  * @see config/config.php → auth.ldap
@@ -24,33 +25,25 @@ final class LdapLoginProvider implements LoginProviderInterface
 {
     private readonly LoggerInterface $logger;
 
+    private readonly View $view;
+
     /** @param array<string, mixed> $config */
     public function __construct(
         private readonly array $config,
         ?LoggerInterface $logger = null,
+        ?View $view = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
+        $this->view = $view ?? new View();
     }
 
+    /** Render the `ldap-login` view; the form may only post back to us. */
     public function initiate(Request $request): Response
     {
-        $returnTo = htmlspecialchars((string) $request->query('return_to', ''), ENT_QUOTES);
-        $action = htmlspecialchars($request->url('/login/ldap/callback'), ENT_QUOTES);
-        $html = <<<HTML
-            <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
-            <body><form method="post" action="{$action}" autocomplete="off">
-              <input type="hidden" name="return_to" value="{$returnTo}">
-              <label>Username <input name="username" autocomplete="username" autofocus></label><br>
-              <label>Password <input name="password" type="password" autocomplete="current-password"></label><br>
-              <button type="submit">Sign in</button>
-            </form></body></html>
-            HTML;
-
-        return new Response($html, 200, [
-            'Content-Type' => 'text/html; charset=utf-8',
-            // No scripts or styles at all; the form may only post back to us.
-            'Content-Security-Policy' => "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        ]);
+        return $this->view->render($request, 'ldap-login', [
+            'action' => $request->url('/login/ldap/callback'),
+            'return_to' => (string) $request->query('return_to', ''),
+        ], ['form-action' => "'self'"]);
     }
 
     public function subject(Request $request): ?string

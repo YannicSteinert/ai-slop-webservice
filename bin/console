@@ -16,6 +16,8 @@ declare(strict_types=1);
  *   php bin/console oauth:client:delete <client_id>                          remove a client, revoking its tokens
  *   php bin/console oauth:purge        delete expired OAuth tokens and throttle counters
  *   php bin/console config:check       production readiness of this machine's config (exit 1 on errors)
+ *   php bin/console openapi:generate [--module=<name>] [--out=<file>] [--server=<url>] [--check]
+ *                                      write docs/openapi.json from the routes (--check: exit 1 if stale)
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
@@ -28,6 +30,7 @@ use bapersbw\Database\Connection;
 use bapersbw\Database\Migrator;
 use bapersbw\Logging\LoggerFactory;
 use bapersbw\ModuleMap;
+use bapersbw\OpenApi\OpenApiGenerator;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -36,18 +39,20 @@ $modules = ModuleMap::load($config); // platform + this deployment's app modules
 
 $command = $argv[1] ?? 'migrate:status';
 
-// --scopes=a,b may appear anywhere; the remaining arguments are positional.
-// A scope is a module name (scope = module, see docs/authorization.md); one
-// that is no module is allowed (for #[Authorize('scope', …)]) but flagged.
-$scopes = [];
+// Options (--name=value, or --flag) may appear anywhere; the remaining
+// arguments are positional. A scope is a module name (scope = module, see
+// docs/authorization.md); one that is no module is allowed (for
+// #[Authorize('scope', …)]) but flagged.
+$options = [];
 $args = [];
 foreach (array_slice($argv, 2) as $arg) {
-    if (str_starts_with($arg, '--scopes=')) {
-        $scopes = array_values(array_filter(array_map('trim', explode(',', substr($arg, 9))), 'strlen'));
+    if (preg_match('/^--([a-z][a-z0-9-]*)(?:=(.*))?$/s', $arg, $m) === 1) {
+        $options[$m[1]] = $m[2] ?? true;
     } else {
         $args[] = $arg;
     }
 }
+$scopes = array_values(array_filter(array_map('trim', explode(',', (string) ($options['scopes'] ?? ''))), 'strlen'));
 $parseScopes = static function (array $list) use ($modules): array {
     foreach ($list as $scope) {
         if (!in_array(strtolower(explode('.', $scope)[0]), ModuleMap::names($modules), true)) {
@@ -206,6 +211,48 @@ switch ($command) {
         // Also drop login/token throttle counters whose window has ended.
         $throttled = (new RateLimiter($connection))->purgeExpired();
         echo "Purged {$throttled} expired throttle entr" . ($throttled === 1 ? 'y' : 'ies') . ".\n";
+        break;
+
+    case 'openapi:generate':
+        // The whole code base (config/modules.php), not just this deployment;
+        // --module=<name> narrows it to one app module plus the platform.
+        $all = require dirname(__DIR__) . '/config/modules.php';
+        $module = isset($options['module']) ? strtolower((string) $options['module']) : null;
+        try {
+            $documented = $module === null ? $all : ModuleMap::standalone($all, $module);
+        } catch (\LogicException $e) {
+            fwrite(STDERR, $e->getMessage() . "\n");
+            exit(1);
+        }
+
+        $out = (string) ($options['out'] ?? ($module === null ? 'docs/openapi.json' : "docs/openapi/{$module}.json"));
+        if (!preg_match('#^([A-Za-z]:)?[\\\\/]#', $out)) {
+            $out = dirname(__DIR__) . '/' . $out;
+        }
+
+        $generator = new OpenApiGenerator(
+            title: (string) ($options['title'] ?? ($module === null ? 'Webservice API' : "Webservice API: {$module}")),
+            version: (string) ($options['api-version'] ?? '1.0.0'),
+            server: isset($options['server']) ? (string) $options['server'] : null,
+        );
+        $json = OpenApiGenerator::toJson($generator->generate($documented));
+
+        if (isset($options['check'])) {
+            if (!is_file($out) || str_replace("\r\n", "\n", (string) file_get_contents($out)) !== $json) {
+                fwrite(STDERR, "{$out} is out of date: run php bin/console openapi:generate" . ($module !== null ? " --module={$module}" : '') . ".\n");
+                exit(1);
+            }
+            echo "{$out} is up to date.\n";
+            break;
+        }
+
+        if (!is_dir(dirname($out)) && !mkdir(dirname($out), 0775, true) && !is_dir(dirname($out))) {
+            fwrite(STDERR, 'Cannot create ' . dirname($out) . ".\n");
+            exit(1);
+        }
+        $changed = !is_file($out) || file_get_contents($out) !== $json;
+        file_put_contents($out, $json);
+        echo $changed ? "Wrote {$out}.\n" : "{$out} unchanged.\n";
         break;
 
     default:

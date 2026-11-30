@@ -151,7 +151,10 @@ Credential-based. Two modes, chosen by config:
 ],
 ```
 
-`initiate()` renders a tiny HTML login form that POSTs to the callback.
+`initiate()` renders the `ldap-login` view (`resources/views/ldap-login/`), a
+form that POSTs to the callback. To restyle it, copy that directory into one of
+the `views.paths` directories and edit the copy. See
+[Server-rendered pages](#server-rendered-pages) for how views work.
 `complete()` reads `username`/`password` and verifies them. You can also POST
 credentials straight to `/login/ldap/callback` and skip the form; that only
 establishes the login session, and the API still wants a token:
@@ -209,6 +212,44 @@ the SAMLResponse. The onelogin settings pass straight through from config:
 Until the IdP settings are filled in, the SAML flow answers 500; the reason
 ("SAML is not correctly configured: …") is in the log, and in the response
 only with `debug => true`.
+
+### Server-rendered pages
+
+The few HTML pages the service renders itself go through `bapersbw\Http\View`
+(available from the container). A view is a directory with `page.html` and
+optional `page.css` / `page.js`:
+
+```php
+return $view->render($request, 'ldap-login', [
+    'action' => $request->url('/login/ldap/callback'),
+    'return_to' => $returnTo,
+], ['form-action' => "'self'"]);
+```
+
+- `{{key}}` placeholders are replaced with the values, always HTML-escaped.
+- `{{assets}}` is always set to the URL of `public/assets/`, in `page.html` and
+  `page.css`. Put images, fonts and shared stylesheets there; the web server
+  serves them directly:
+
+  ```html
+  <img src="{{assets}}/logo.svg" alt="Logo">
+  <link rel="stylesheet" href="{{assets}}/brand.css">
+  ```
+
+  ```css
+  body { background: url({{assets}}/bg.png); }
+  ```
+
+  The URL is right even when `base_path` names `index.php`.
+- `{{css}}` and `{{js}}` are reserved. `page.css` and `page.js` are inlined there,
+  inside the page's single `<style>` and `<script>` tag, and allowed by sha256
+  hash in the CSP. Line endings are converted to LF first, as the browser does.
+- The default CSP allows images (`'self' data:`), fonts and stylesheets from this
+  site only. Scripts run only from `page.js`. Inline `style=""` attributes,
+  other inline code and anything from other sites are blocked. The fourth
+  argument of `render()` adds or overrides directives.
+- `views.paths` directories are searched before `resources/views`. The first
+  one that has `<name>/page.html` supplies all three files.
 
 ## Inward OAuth2 (DB-backed)
 

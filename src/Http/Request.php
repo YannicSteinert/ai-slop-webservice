@@ -81,6 +81,17 @@ final class Request
     }
 
     /**
+     * URL of a file in public/ (e.g. "/assets/logo.svg"). Unlike url(), this
+     * drops a front-controller script from the base ("/foo/ws/public/index.php"
+     * → "/foo/ws/public"), since static files are served by the web server
+     * next to index.php, not through it.
+     */
+    public function publicUrl(string $path): string
+    {
+        return (string) preg_replace('~/[^/]+\.php$~', '', $this->basePath) . $path;
+    }
+
+    /**
      * Resolve the application's base path, in order of precedence:
      *   1. the explicit $basePath (config 'base_path'), e.g. "/foo/ws/public";
      *   2. the BASE_PATH environment variable;

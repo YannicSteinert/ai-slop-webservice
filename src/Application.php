@@ -16,6 +16,7 @@ use bapersbw\Container\Container;
 use bapersbw\Database\Connection;
 use bapersbw\Http\Request;
 use bapersbw\Http\Response;
+use bapersbw\Http\View;
 use bapersbw\Logging\LoggerFactory;
 use bapersbw\Logging\SecurityLogger;
 use bapersbw\Policy\AuthenticatedPolicy;
@@ -95,7 +96,9 @@ final class Application
 
         // Bound so autowired webservices receive them (e.g. the OAuth and Login modules).
         $container->instance(TokenStore::class, $tokenStore);
-        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger));
+        $view = new View(array_values(array_map('strval', (array) ($config['views']['paths'] ?? []))));
+        $container->instance(View::class, $view);
+        $container->instance(AuthManager::class, new AuthManager((array) ($config['auth'] ?? []), $securityLogger, $view));
         $container->instance(SessionGuard::class, $sessionGuard);
         $container->instance(RateLimiter::class, $limiter);
 
