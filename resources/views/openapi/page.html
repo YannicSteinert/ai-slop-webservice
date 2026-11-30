@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webservice API (development)</title>
+  <link rel="stylesheet" href="{{swagger_ui_css}}" integrity="{{swagger_ui_css_integrity}}" crossorigin="anonymous">
+  <!-- No page.css: its hash would switch off 'unsafe-inline', which Swagger UI's style attributes need. -->
+  <style>
+    body { margin: 0; background: #fff; }
+    .notice { margin: 0; padding: 12px 16px; background: #fff4ce; color: #3d2f00; border-bottom: 1px solid #e0c25c; font: 14px/1.5 system-ui, sans-serif; }
+    .notice:empty { display: none; }
+  </style>
+</head>
+<body>
+  <p class="notice">{{notice}}</p>
+  <div id="swagger-ui" data-config="{{config}}"></div>
+  <script src="{{swagger_ui_bundle_js}}" integrity="{{swagger_ui_bundle_js_integrity}}" crossorigin="anonymous"></script>
+  <script src="{{swagger_ui_standalone_preset_js}}" integrity="{{swagger_ui_standalone_preset_js_integrity}}" crossorigin="anonymous"></script>
+  <script>{{js}}</script>
+</body>
+</html>

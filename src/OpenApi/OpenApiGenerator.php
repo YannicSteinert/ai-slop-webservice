@@ -14,6 +14,7 @@ use bapersbw\Http\Response;
 use bapersbw\ModuleMap;
 use DateTimeInterface;
 use JsonSerializable;
+use LogicException;
 use ReflectionClass;
 use ReflectionEnum;
 use ReflectionMethod;
@@ -143,6 +144,41 @@ final class OpenApiGenerator
         ];
 
         return $document;
+    }
+
+    /**
+     * The documents published for a module map, name => [title, modules]:
+     *
+     *   api        every module (reference, Swagger UI)
+     *   platform   login, oauth, org: for the shared sign-in code
+     *   <module>   one app module with its submodules, nothing else
+     *
+     * Used for docs/openapi/<name>.json and, in development, /openapi/<name>.
+     *
+     * @param array<string, class-string> $modules
+     * @return array<string, array{0: string, 1: array<string, class-string>}>
+     */
+    public static function documents(array $modules): array
+    {
+        $platform = array_filter($modules, ModuleMap::isPlatform(...));
+        $apps = array_diff_key($modules, $platform);
+
+        $documents = [
+            'api' => ['Webservice API', $modules],
+            'platform' => ['Webservice API: platform', $platform],
+        ];
+        foreach (ModuleMap::names($apps) as $module) {
+            $name = (string) preg_replace('/[^a-z0-9_-]/', '-', $module);
+            if (isset($documents[$name])) {
+                throw new LogicException("An app module named [{$module}] would overwrite {$name}.json; rename it.");
+            }
+            $documents[$name] = [
+                "Webservice API: {$module}",
+                array_filter($apps, static fn (string $key) => ModuleMap::moduleOf($key) === $module, ARRAY_FILTER_USE_KEY),
+            ];
+        }
+
+        return $documents;
     }
 
     /** The document as committed: pretty JSON with a trailing newline. */

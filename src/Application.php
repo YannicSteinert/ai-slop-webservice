@@ -19,11 +19,13 @@ use bapersbw\Http\Response;
 use bapersbw\Http\View;
 use bapersbw\Logging\LoggerFactory;
 use bapersbw\Logging\SecurityLogger;
+use bapersbw\OpenApi\DocsWebservice;
 use bapersbw\Policy\AuthenticatedPolicy;
 use bapersbw\Policy\Gate;
 use bapersbw\Policy\ScopePolicy;
 use bapersbw\Policy\ProvidesPolicies;
 use bapersbw\Routing\Router;
+use LogicException;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -124,6 +126,18 @@ final class Application
                     $this->gate->add($name, static fn () => $container->make($policyClass));
                 }
             }
+        }
+
+        // Development: Swagger UI and the live OpenAPI documents under /openapi
+        // (config openapi.serve; config:check flags it). Mounted here, not in
+        // config/modules.php, so it is never documented or deployed as a module.
+        $openapi = (array) ($config['openapi'] ?? []);
+        if ($openapi['serve'] ?? false) {
+            if (isset(array_change_key_case($modules)[DocsWebservice::MOUNT])) {
+                throw new LogicException('config openapi.serve: a module is already mounted at /' . DocsWebservice::MOUNT . '.');
+            }
+            $container->instance(DocsWebservice::class, new DocsWebservice($modules, $view, (string) ($openapi['client_id'] ?? '')));
+            $modules[DocsWebservice::MOUNT] = DocsWebservice::class;
         }
 
         $this->kernel = new Kernel(

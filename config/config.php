@@ -228,6 +228,19 @@ $config = [
     ],
 
     /**
+     * Development only: Swagger UI at /openapi and the OpenAPI documents at
+     * /openapi/<name> (e.g. /openapi/users), generated from the routes on each request (see
+     * docs/openapi.md). "Authorize" signs in through /oauth/authorize with PKCE
+     * as the public client in `client_id`; create it with
+     *   php bin/console openapi:client http://127.0.0.1:8080
+     * config:check reports `serve` as an error.
+     */
+    'openapi' => [
+        'serve' => false,
+        'client_id' => '',
+    ],
+
+    /**
      * Position-based roles (see src/Auth/OrgTreeRoleResolver.php).
      *
      * The IdP says who someone is and which posting they hold, as the identity

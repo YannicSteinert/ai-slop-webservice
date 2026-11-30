@@ -38,6 +38,30 @@ Options:
 A React app generates its TypeScript types from its module's file, for example
 `npx openapi-typescript ../webservice/docs/openapi/usermanagement.json -o src/api/schema.d.ts`.
 
+## In development: Swagger UI at /openapi
+
+With config `openapi.serve` on, the API serves Swagger UI at `/openapi` and the
+documents at `/openapi/<name>` (`api`, `platform`, a module; no `.json`, which
+`php -S` would treat as a missing file). They are generated per request from the
+routes of this deployment, with its URL as server, so they're always current.
+
+"Authorize" is the real sign-in (authorization code + PKCE, dev login
+`devuser` / `secret`) as a public client, so tokens carry real scopes and roles.
+Once per machine:
+
+```
+php bin/console openapi:client http://127.0.0.1:8080   # the URL in the address bar
+```
+
+and put the printed id into `config/config.local.php`:
+`'openapi' => ['serve' => true, 'client_id' => '…']`. A module added later needs
+`php bin/console oauth:client:scopes <client_id> users,<new>`.
+
+Swagger UI comes from a pinned jsdelivr build with SRI (nothing in `vendor/`).
+The mount ([`DocsWebservice`](../src/OpenApi/DocsWebservice.php)) is added by
+`Application`, not `config/modules.php`. `config:check` reports `openapi.serve`
+as an error: development only.
+
 ## What is read from the code
 
 The generator ([`OpenApiGenerator`](../src/OpenApi/OpenApiGenerator.php)) uses

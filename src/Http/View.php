@@ -55,7 +55,8 @@ final class View
     /**
      * @param array<string, string|int|float|null> $vars  placeholder values (escaped)
      * @param array<string, string>                $csp   directives added to / overriding the
-     *                                                    default policy, e.g. ['form-action' => "'self'"]
+     *                                                    default policy, e.g. ['form-action' => "'self'"];
+     *                                                    the page.css / page.js hashes are kept
      */
     public function render(Request $request, string $name, array $vars = [], array $csp = [], int $status = 200): Response
     {
@@ -78,14 +79,15 @@ final class View
 
         $html = strtr(self::read($dir . '/page.html'), $replace);
 
-        $policy = self::BASE_CSP;
+        // A caller's style-src / script-src replaces the default sources; the
+        // hashes of the inlined page.css / page.js are added to it either way.
+        $policy = array_merge(self::BASE_CSP, $csp);
         if ($css !== '') {
-            $policy['style-src'] .= ' ' . self::hash($css);
+            $policy['style-src'] = ltrim(($policy['style-src'] ?? '') . ' ' . self::hash($css));
         }
         if ($js !== '') {
-            $policy['script-src'] = self::hash($js);
+            $policy['script-src'] = ltrim(($policy['script-src'] ?? '') . ' ' . self::hash($js));
         }
-        $policy = array_merge($policy, $csp);
 
         return new Response($html, $status, [
             'Content-Type' => 'text/html; charset=utf-8',

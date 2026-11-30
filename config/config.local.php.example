@@ -67,5 +67,12 @@ return [
         'level' => 'debug',
     ],
 
+    // Swagger UI at http://127.0.0.1:8080/openapi. For "Authorize", run
+    // `php bin/console openapi:client http://127.0.0.1:8080` and paste the id.
+    'openapi' => [
+        'serve' => true,
+        'client_id' => '',
+    ],
+
     // 'base_path' => '',   // app is at the server root locally
 ];

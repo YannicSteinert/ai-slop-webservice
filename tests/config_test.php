@@ -40,7 +40,7 @@ test('the production example passes config:check without errors', function (): v
 test('the developer example is flagged as not production-ready', function (): void {
     $errors = errors_of(merged_config(require dirname(__DIR__) . '/config/config.local.php.example'));
 
-    foreach (['debug is on', 'auth.ldap.fake is on', 'database.driver is sqlite', "roles.source is not 'org_tree'"] as $expected) {
+    foreach (['debug is on', 'auth.ldap.fake is on', 'database.driver is sqlite', "roles.source is not 'org_tree'", 'openapi.serve is on'] as $expected) {
         assert_true(count(array_filter($errors, static fn ($e) => str_starts_with($e, $expected))) === 1, "expected: {$expected}");
     }
 });

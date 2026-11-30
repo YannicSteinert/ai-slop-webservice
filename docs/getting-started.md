@@ -53,6 +53,10 @@ Get a token with a client: `php bin/console oauth:client:create "Dev"` and then
 `secret`, from `config.local.php`) as part of the `/oauth/authorize` flow. Run
 `php bin/console migrate` once first: tokens and login lockout need their tables.
 
+Or click through it: with `openapi.serve` on (the developer example has it),
+<http://127.0.0.1:8080/openapi> is Swagger UI over every module, signed in via
+"Authorize" (see [openapi.md](openapi.md#in-development-swagger-ui-at-openapi)).
+
 ## Local development without MSSQL / LDAP / SSO
 
 You can run and test the whole service on a machine that has **no MSSQL server,

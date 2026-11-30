@@ -19,6 +19,8 @@ declare(strict_types=1);
  *   php bin/console openapi:generate [--module=<name>] [--out=<file>] [--server=<url>] [--check]
  *                                      write docs/openapi/ (api.json, platform.json, one file per app
  *                                      module) from the routes; --check: exit 1 if any file is stale
+ *   php bin/console openapi:client <base-url>   register the public client Swagger UI at /openapi
+ *                                      signs in with (development, see config `openapi`)
  *
  * Migrations are discovered per module (Modules/<Name>/Migrations/) from the
  * module map in config/modules.php.
@@ -226,27 +228,19 @@ switch ($command) {
         $absolute = static fn (string $path) => preg_match('#^([A-Za-z]:)?[\\\\/]#', $path) === 1 ? $path : dirname(__DIR__) . '/' . $path;
         $dir = $absolute((string) ($options['dir'] ?? 'docs/openapi'));
 
-        $platform = array_filter($all, ModuleMap::isPlatform(...));
-        $apps = array_diff_key($all, $platform);
+        try {
+            $documents = OpenApiGenerator::documents($all);
+        } catch (\LogicException $e) {
+            fwrite(STDERR, $e->getMessage() . "\n");
+            exit(1);
+        }
 
         // file => [title, module map]
         $specs = [];
         $only = isset($options['module']) ? ModuleMap::moduleOf((string) $options['module']) : null;
-        if ($only === null) {
-            $specs[$dir . '/api.json'] = ['Webservice API', $all];
-        }
-        if ($only === null || $only === 'platform') {
-            $specs[$dir . '/platform.json'] = ['Webservice API: platform', $platform];
-        }
-        foreach (ModuleMap::names($apps) as $name) {
-            if (in_array($name, ['api', 'platform'], true)) {
-                fwrite(STDERR, "An app module named [{$name}] would overwrite {$name}.json; rename it.\n");
-                exit(1);
-            }
+        foreach ($documents as $name => $document) {
             if ($only === null || $only === $name) {
-                $file = $dir . '/' . preg_replace('/[^a-z0-9_-]/', '-', $name) . '.json';
-                $own = array_filter($apps, static fn (string $key) => ModuleMap::moduleOf($key) === $name, ARRAY_FILTER_USE_KEY);
-                $specs[$file] = ["Webservice API: {$name}", $own];
+                $specs[$dir . '/' . $name . '.json'] = $document;
             }
         }
         if ($specs === []) {
@@ -313,6 +307,26 @@ switch ($command) {
             unlink($file);
             echo 'removed    ' . $relative($file) . "\n";
         }
+        break;
+
+    case 'openapi:client':
+        // The public (PKCE) client Swagger UI's "Authorize" signs in with when
+        // openapi.serve is on (development): redirect URI <base-url>/openapi/oauth2-redirect,
+        // every app module of this deployment as scope.
+        $base = rtrim(trim((string) ($args[0] ?? '')), '/');
+        if (preg_match('#^https?://[^/?\#]+(/[^?\#]*)?$#', $base) !== 1) {
+            fwrite(STDERR, "Usage: php bin/console openapi:client <base-url>   e.g. http://127.0.0.1:8080 (the URL the API is served at)\n");
+            exit(1);
+        }
+        $redirectUri = $base . '/openapi/oauth2-redirect';
+        $appScopes = ModuleMap::names(array_filter($modules, static fn (string $class) => !ModuleMap::isPlatform($class)));
+        $client = (new TokenStore($connection))->createPublicClient('Swagger UI (development)', [$redirectUri], $appScopes);
+        echo "Public client for Swagger UI created (PKCE, no secret).\n";
+        echo "  client_id:     {$client['client_id']}\n";
+        echo "  redirect_uri:  {$redirectUri}\n";
+        echo '  scopes:        ' . ($appScopes === [] ? '(none)' : implode(' ', $appScopes)) . "\n\n";
+        echo "Put it in config/config.local.php, then open {$base}/openapi:\n";
+        echo "    'openapi' => ['serve' => true, 'client_id' => '{$client['client_id']}'],\n";
         break;
 
     default:

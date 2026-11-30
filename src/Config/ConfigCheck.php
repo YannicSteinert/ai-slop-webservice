@@ -47,6 +47,10 @@ final class ConfigCheck
             $error('oauth2.require_module_scope is off: every registered app can call every module.');
         }
 
+        if ($config['openapi']['serve'] ?? false) {
+            $error('openapi.serve is on: Swagger UI and the full API description are public at /openapi.');
+        }
+
         if (in_array('ldap', $enabled, true) && ($auth['ldap']['fake'] ?? false)) {
             $error('auth.ldap.fake is on: the configured dev users can log in.');
         }
