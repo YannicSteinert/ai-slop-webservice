@@ -6,8 +6,11 @@ namespace bapersbw\Modules\Users;
 
 use bapersbw\Attributes\Authorize;
 use bapersbw\Attributes\Body;
+use bapersbw\Attributes\Paginated;
 use bapersbw\Attributes\Returns;
 use bapersbw\Attributes\Route;
+use bapersbw\DataTable\Page;
+use bapersbw\DataTable\TableQuery;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Exceptions\ValidationException;
 use bapersbw\Http\Response;
@@ -19,7 +22,7 @@ use bapersbw\Webservice;
  * Reference module — copy its shape for new modules. Mounted under "users" in
  * config/modules.php, so every route below is relative to /users.
  *
- *   GET  /users        list users                 role users.admin
+ *   GET  /users        list users (paged)         role users.admin
  *   GET  /users/me     the caller's own record    any signed-in user
  *   GET  /users/{id}   one user                   users.view (self or admin)
  *   POST /users        create a user              role users.admin
@@ -27,6 +30,7 @@ use bapersbw\Webservice;
  * Each class has one job:
  *   UsersWebservice   HTTP: read input, validate, call the repository, respond
  *   UsersRepository   SQL, returning typed User entities
+ *   UsersTable        what GET /users may be sorted, searched, filtered by
  *   User              the data (readonly)
  *   CreateUserInput   the POST body, for the OpenAPI spec (#[Body])
  *   Policies/         who may do what, registered via policies() below
@@ -44,12 +48,17 @@ final class UsersWebservice extends Webservice implements ProvidesPolicies
         return ['users.view' => ViewUserPolicy::class];
     }
 
-    /** @return list<User> */
+    /**
+     * List users, a page at a time.
+     *
+     * @return Page<User>
+     */
     #[Authorize('authenticated', 'user', 'users.admin')]
+    #[Paginated(UsersTable::class)]
     #[Route('GET', '/')]
-    public function index(): array
+    public function index(TableQuery $query): Page
     {
-        return $this->users->list();
+        return $this->users->page($query);
     }
 
     #[Authorize('authenticated', 'user')]

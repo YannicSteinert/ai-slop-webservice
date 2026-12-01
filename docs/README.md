@@ -25,6 +25,7 @@ it walks through building a new module end to end.
 12. [Deployment](deployment.md) — production checklist (config, migrations, web root)
 13. [Security & BSI](security.md) — how the BSI IT-Grundschutz requirements (CON.10, APP.3.1) are met
 14. [OpenAPI](openapi.md) — `docs/openapi/`, generated from the routes
+15. [Data Tables](data-tables.md) — paged lists with sort, search and filters
 
 Working in the team (branches, reviews, ownership, conventions):
 [CONTRIBUTING.md](../CONTRIBUTING.md).

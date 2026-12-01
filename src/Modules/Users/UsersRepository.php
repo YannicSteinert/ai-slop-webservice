@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace bapersbw\Modules\Users;
 
 use bapersbw\Database\Repository;
+use bapersbw\DataTable\Page;
+use bapersbw\DataTable\TableQuery;
 
 /**
  * Data access for the users module: all of its SQL lives here, and it hands
@@ -26,10 +28,15 @@ final class UsersRepository extends Repository
         return $this->one(User::class, $this->find($id));
     }
 
-    /** @return list<User> */
-    public function list(): array
+    /**
+     * A page of users, as the front-end sorted, searched and filtered it
+     * (see {@see UsersTable}).
+     *
+     * @return Page<User>
+     */
+    public function page(TableQuery $query): Page
     {
-        return $this->many(User::class, $this->db->select('SELECT * FROM users ORDER BY username'));
+        return $this->paginate($query, User::class);
     }
 
     public function findByUsername(string $username): ?User

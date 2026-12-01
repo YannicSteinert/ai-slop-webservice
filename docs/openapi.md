@@ -78,6 +78,8 @@ don't exist:
 | a nullable return type | also 204 |
 | `void` | 204 |
 | the method docblock | summary (first paragraph or sentence) and description |
+| `#[Paginated(XTable::class)]` | query parameters `page`, `per_page`, `sort`, `search`, `filter` (deepObject) from the table definition, plus 422 |
+| `@return Page<X>` | the response `XPage` (`items`, `page`, `per_page`, `total`, `total_pages`) |
 | path parameters | 404; typed ones also 400 |
 
 Response classes become schemas the way

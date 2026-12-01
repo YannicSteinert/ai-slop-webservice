@@ -33,7 +33,11 @@ test('GET /users needs the users.admin role', function (): void {
     $client->actingAs(new Identity('alice'))->get('/users')->assertStatus(403);
     $client->actingAs(new Identity('admin', roles: ['users.admin']))->get('/users')
         ->assertOk()
-        ->assertJsonContains([['username' => 'alice', 'display_name' => 'Alice A.'], ['username' => 'bob']]);
+        ->assertJsonContains([
+            'items' => [['username' => 'alice', 'display_name' => 'Alice A.'], ['username' => 'bob']],
+            'page' => 1,
+            'total' => 2,
+        ]);
 });
 
 test('entities are returned as snake_case JSON with ISO 8601 dates', function (): void {

@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace bapersbw\Database;
 
+use bapersbw\DataTable\DataTable;
+use bapersbw\DataTable\Page;
+use bapersbw\DataTable\Paginator;
+use bapersbw\DataTable\TableQuery;
+
 /**
  * Base class for module data access. A repository owns one table and offers
  * simple CRUD returning plain arrays (not an ORM). Subclasses declare the table
@@ -136,6 +141,28 @@ abstract class Repository
     protected function many(string $class, array $rows): array
     {
         return Hydrator::hydrateAll($class, $rows);
+    }
+
+    /**
+     * A page of a {@see DataTable} as typed entities, sorted, searched and
+     * filtered as the {@see TableQuery} says:
+     *
+     *   return $this->paginate($query, User::class);
+     *   return $this->paginate($query, Ticket::class, 'org_unit_id = ?', [$orgUnitId]);
+     *
+     * `$where` is ANDed to whatever the request asked for, so row-level access
+     * can't be filtered away by the front-end.
+     *
+     * @template T of object
+     * @param class-string<T>                   $class
+     * @param list<int|float|string|null>       $params positional, for `$where`
+     * @return Page<T>
+     */
+    protected function paginate(TableQuery $query, string $class, string $where = '', array $params = []): Page
+    {
+        return (new Paginator($this->db))
+            ->paginate($query, $where, $params)
+            ->map(static fn (array $row) => Hydrator::hydrate($class, $row));
     }
 
     /** A column name, or an exception if it isn't a plain identifier. */

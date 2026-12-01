@@ -94,6 +94,7 @@ Inherited CRUD:
 | `create(['col' => $v, …])` | `INSERT …` → generated id |
 | `update($id, ['col' => $v, …])` | `UPDATE … WHERE id = ?` → affected rows |
 | `delete($id)` | `DELETE … WHERE id = ?` → affected rows |
+| `paginate($query, Entity::class, $where, $params)` | a sorted/searched/filtered page as entities, see [Data Tables](data-tables.md) |
 
 The generated SQL is portable across MSSQL and sqlite. Values are always bound
 as parameters. Column names (the array keys) can't be, so they must be plain

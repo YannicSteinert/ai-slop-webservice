@@ -8,8 +8,14 @@ use BackedEnum;
 use bapersbw\Attributes\AllowAnonymous;
 use bapersbw\Attributes\Authorize;
 use bapersbw\Attributes\Body;
+use bapersbw\Attributes\Paginated;
 use bapersbw\Attributes\Returns;
 use bapersbw\Attributes\Route;
+use bapersbw\DataTable\Column;
+use bapersbw\DataTable\ColumnType;
+use bapersbw\DataTable\DataTable;
+use bapersbw\DataTable\Page;
+use bapersbw\DataTable\TableQuery;
 use bapersbw\Http\Response;
 use bapersbw\ModuleMap;
 use DateTimeInterface;
@@ -37,6 +43,7 @@ use UnitEnum;
  *   #[Authorize]              listed in the description and as x-authorize
  *   return type               the 200 response; `@return list<X>` for arrays
  *   #[Returns] / #[Body]      responses and request bodies the types can't say
+ *   #[Paginated]              the list's query parameters; `@return Page<X>` its response
  *   docblocks                 summary (first paragraph) and description
  *
  * Response classes become schemas the way {@see Response::json()} serialises
@@ -241,8 +248,10 @@ final class OpenApiGenerator
             }
             $parameters[] = ['name' => $m[1], 'in' => 'path', 'required' => true, 'schema' => $schema];
         }
-        if ($parameters !== []) {
-            $operation['parameters'] = $parameters;
+        $paginated = self::instances($method->getAttributes(Paginated::class))[0] ?? null;
+        $queryParameters = $paginated instanceof Paginated ? self::tableParameters(self::dataTable($paginated->table)) : [];
+        if ($parameters !== [] || $queryParameters !== []) {
+            $operation['parameters'] = [...$parameters, ...$queryParameters];
         }
 
         $body = self::instances($method->getAttributes(Body::class))[0] ?? null;
@@ -265,7 +274,7 @@ final class OpenApiGenerator
         if ($parameters !== []) {
             $responses['404'] = ['$ref' => '#/components/responses/NotFound'];
         }
-        if ($body instanceof Body) {
+        if ($body instanceof Body || $paginated instanceof Paginated) {
             $responses['422'] = ['$ref' => '#/components/responses/ValidationFailed'];
         }
         $operation['responses'] = $responses;
@@ -398,9 +407,12 @@ final class OpenApiGenerator
             return ['type' => 'array', 'items' => $this->docTypeSchema(substr($type, 0, -2), $context, $mode)];
         }
 
-        if (preg_match('/^([a-z-]+)<(.+)>$/is', $type, $m) === 1) {
+        if (preg_match('/^([A-Za-z0-9_\\\\-]+)<(.+)>$/s', $type, $m) === 1) {
             $generic = strtolower($m[1]);
             $arguments = self::splitTopLevel($m[2], ',');
+            if ($this->resolveClass($m[1], $context) === Page::class) {
+                return $this->pageSchema($this->docTypeSchema((string) end($arguments), $context, $mode));
+            }
             if (in_array($generic, ['list', 'non-empty-list', 'iterable', 'array', 'non-empty-array'], true)) {
                 if (count($arguments) === 2 && !in_array(strtolower($arguments[0]), ['int', 'integer'], true)) {
                     return ['type' => 'object', 'additionalProperties' => $this->docTypeSchema($arguments[1], $context, $mode)];
@@ -630,6 +642,141 @@ final class OpenApiGenerator
                 'scopes' => $scopes === [] ? new stdClass() : $scopes,
             ]],
         ];
+    }
+
+    // --- data tables ---------------------------------------------------------
+
+    /**
+     * A $ref to "<Item>Page": a {@see Page} whose items have $itemSchema.
+     *
+     * @param array<string, mixed>|stdClass $itemSchema
+     * @return array{'$ref': string}
+     */
+    private function pageSchema(array|stdClass $itemSchema): array
+    {
+        $id = 'page|' . json_encode($itemSchema);
+        if (!isset($this->schemaNames[$id])) {
+            $base = is_array($itemSchema) && isset($itemSchema['$ref'])
+                ? substr((string) strrchr((string) $itemSchema['$ref'], '/'), 1) . 'Page'
+                : 'Page';
+            $name = $base;
+            for ($i = 2; isset($this->schemas[$name]); $i++) {
+                $name = $base . $i;
+            }
+            $this->schemaNames[$id] = $name;
+            $this->schemas[$name] = [
+                'type' => 'object',
+                'description' => 'One page of a list.',
+                'properties' => [
+                    'items' => ['type' => 'array', 'items' => $itemSchema],
+                    'page' => ['type' => 'integer', 'minimum' => 1],
+                    'per_page' => ['type' => 'integer', 'minimum' => 1],
+                    'total' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Matching rows on all pages.'],
+                    'total_pages' => ['type' => 'integer', 'minimum' => 0],
+                ],
+                'required' => ['items', 'page', 'per_page', 'total', 'total_pages'],
+            ];
+        }
+
+        return ['$ref' => '#/components/schemas/' . $this->schemaNames[$id]];
+    }
+
+    private static function dataTable(string $class): DataTable
+    {
+        if (!is_subclass_of($class, DataTable::class)) {
+            throw new LogicException("#[Paginated($class)]: not a DataTable.");
+        }
+
+        return new $class();
+    }
+
+    /**
+     * The query parameters a {@see TableQuery} reads.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function tableParameters(DataTable $table): array
+    {
+        $names = static fn (array $columns) => array_map(static fn (Column $c) => $c->name, $columns);
+        $code = static fn (array $list) => implode(', ', array_map(static fn ($n) => '`' . $n . '`', $list));
+
+        $parameters = [
+            ['name' => 'page', 'in' => 'query', 'schema' => ['type' => 'integer', 'minimum' => 1, 'maximum' => TableQuery::MAX_PAGE, 'default' => 1]],
+            ['name' => 'per_page', 'in' => 'query', 'schema' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $table->maxPerPage(), 'default' => $table->perPage()]],
+        ];
+
+        $sortable = $names($table->sortableColumns());
+        if ($sortable !== []) {
+            $one = '-?(?:' . implode('|', $sortable) . ')';
+            $schema = ['type' => 'string', 'pattern' => '^' . $one . '(?:,' . $one . ')*$'];
+            if ($table->defaultSort() !== '') {
+                $schema['default'] = $table->defaultSort();
+            }
+            $parameters[] = [
+                'name' => 'sort',
+                'in' => 'query',
+                'description' => 'Comma-separated columns, `-` for descending: ' . $code($sortable) . '.',
+                'schema' => $schema,
+            ];
+        }
+
+        $searchable = $names($table->searchableColumns());
+        if ($searchable !== []) {
+            $parameters[] = [
+                'name' => 'search',
+                'in' => 'query',
+                'description' => 'Words; each must be contained in one of ' . $code($searchable) . '.',
+                'schema' => ['type' => 'string', 'maxLength' => TableQuery::MAX_SEARCH_LENGTH],
+            ];
+        }
+
+        $filterable = $table->filterableColumns();
+        if ($filterable !== []) {
+            $properties = [];
+            $lines = [];
+            foreach ($filterable as $column) {
+                $value = self::columnValueSchema($column);
+                $operators = [];
+                foreach ($column->operators() as $operator) {
+                    $operators[$operator] = match ($operator) {
+                        'null' => ['type' => 'boolean'],
+                        'in' => ['type' => 'string', 'description' => 'Comma-separated values.'],
+                        'contains', 'starts' => ['type' => 'string'],
+                        default => $value,
+                    };
+                }
+                $property = ['anyOf' => [$value, ['type' => 'object', 'properties' => $operators, 'additionalProperties' => false]]];
+                if ($column->description !== '') {
+                    $property = ['description' => $column->description] + $property;
+                }
+                $properties[$column->name] = $property;
+                $lines[] = '- `' . $column->name . '`: ' . implode(', ', $column->operators());
+            }
+            $parameters[] = [
+                'name' => 'filter',
+                'in' => 'query',
+                'style' => 'deepObject',
+                'explode' => true,
+                'description' => "`filter[column]=value` (equals) or `filter[column][operator]=value`; all filters must match.\n\n" . implode("\n", $lines),
+                'schema' => ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false],
+            ];
+        }
+
+        return $parameters;
+    }
+
+    /** @return array<string, mixed> */
+    private static function columnValueSchema(Column $column): array
+    {
+        return match ($column->type) {
+            ColumnType::String => ['type' => 'string'],
+            ColumnType::Int => ['type' => 'integer'],
+            ColumnType::Float => ['type' => 'number'],
+            ColumnType::Bool => ['type' => 'boolean'],
+            ColumnType::Date => ['type' => 'string', 'format' => 'date'],
+            ColumnType::DateTime => ['type' => 'string', 'description' => 'ISO 8601 date-time, or a date for midnight.'],
+            ColumnType::Enum => ['type' => is_int($column->enumValues()[0] ?? '') ? 'integer' : 'string', 'enum' => $column->enumValues()],
+        };
     }
 
     // --- helpers -------------------------------------------------------------

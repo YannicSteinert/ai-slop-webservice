@@ -202,7 +202,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 // usage
-const users = await api<User[]>('/users');
+const me = await api<User>('/users/me');
 await api('/users', { method: 'POST', body: JSON.stringify({ username: 'carol' }) });
 ```
 
@@ -221,6 +221,22 @@ await api('/users', { method: 'POST', body: JSON.stringify({ username: 'carol' }
 | `5xx` | `{"error": "Internal Server Error"}`; details are only in the server log (with the `request_id`) | show a generic error |
 
 Every error body has the shape `{"error": "…", "status": n}`.
+
+### Lists: paging, sorting, search, filters
+
+List endpoints such as `GET /users` are paged on the server. The request uses
+`page`, `per_page`, `sort=-created_at,username`, `search=…` and
+`filter[column]=value` / `filter[column][gte]=…`. The response is
+`{"items": [...], "page", "per_page", "total", "total_pages"}`. Which columns
+allow what is listed in the module's OpenAPI file. A table library in manual mode
+(e.g. TanStack Table: `manualPagination`, `manualSorting`, `manualFiltering`)
+maps its state onto these parameters. See [Data Tables](data-tables.md#the-request).
+
+```ts
+const page = await api<UserPage>('/users?' + new URLSearchParams({
+  page: '2', per_page: '25', sort: '-created_at', search: 'anna', 'filter[email][contains]': '@example',
+}));
+```
 
 ## 5. Who is signed in, and what may they do
 

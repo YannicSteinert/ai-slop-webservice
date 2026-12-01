@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace bapersbw;
 
 use bapersbw\Attributes\Authorize;
+use bapersbw\Attributes\Paginated;
 use bapersbw\Auth\Identity;
 use bapersbw\Auth\RoleResolverInterface;
 use bapersbw\Auth\Session;
 use bapersbw\Auth\TokenGuard;
 use bapersbw\Container\Container;
+use bapersbw\DataTable\DataTable;
+use bapersbw\DataTable\TableQuery;
 use bapersbw\Exceptions\HttpException;
 use bapersbw\Exceptions\ValidationException;
 use bapersbw\Http\Request;
@@ -304,9 +307,10 @@ final class Kernel
 
     /**
      * Bind handler arguments by name from the path (cast to the declared scalar
-     * type), the Request and the caller's Identity by type hint, or the
-     * container for other classes. A non-nullable Identity on a route that
-     * allows anonymous callers answers 401 when no one is signed in.
+     * type), the Request and the caller's Identity by type hint, a TableQuery
+     * from the query string (#[Paginated]), or the container for other
+     * classes. A non-nullable Identity on a route that allows anonymous callers
+     * answers 401 when no one is signed in.
      *
      * @param array<string, string> $parameters
      * @return list<mixed>
@@ -329,6 +333,8 @@ final class Kernel
                     throw new HttpException(401, 'Authentication required.', ['WWW-Authenticate' => 'Bearer']);
                 }
                 $arguments[] = $identity instanceof Identity ? $identity : null;
+            } elseif ($type instanceof ReflectionNamedType && $type->getName() === TableQuery::class) {
+                $arguments[] = TableQuery::fromRequest($request, self::paginatedTable($method));
             } elseif ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
                 $arguments[] = $this->container->get($type->getName());
             } elseif ($parameter->isDefaultValueAvailable()) {
@@ -339,6 +345,17 @@ final class Kernel
         }
 
         return $arguments;
+    }
+
+    /** The DataTable named by the handler's #[Paginated], for a TableQuery argument. */
+    private static function paginatedTable(ReflectionMethod $method): DataTable
+    {
+        $attribute = $method->getAttributes(Paginated::class)[0] ?? null;
+        if ($attribute === null) {
+            throw new \LogicException("{$method->class}::{$method->name}() takes a TableQuery but has no #[Paginated(...)].");
+        }
+
+        return new ($attribute->newInstance()->table)();
     }
 
     /**
